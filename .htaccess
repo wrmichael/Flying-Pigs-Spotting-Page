@@ -1,0 +1,14 @@
+# Flying Pigs Spotting Page - Apache protections
+# Server-only config (cluster password, paths) - never serve it.
+<Files "config.local.php">
+    Require all denied
+</Files>
+# Roster CSV, if a standalone install uses one - never serve it.
+<Files "members.csv">
+    Require all denied
+</Files>
+# After install you should DELETE install.php.
+# Never serve SQLite files from anywhere under this folder.
+<FilesMatch "\.(sqlite|sqlite-wal|sqlite-shm|db)$">
+    Require all denied
+</FilesMatch>

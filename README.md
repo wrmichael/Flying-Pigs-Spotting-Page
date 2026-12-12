@@ -1,0 +1,212 @@
+# Flying Pigs Spotting Page
+
+Who's on the air right now, for the Flying Pigs International QRP Club
+(W8PIG). A member spots themselves — frequency, mode, power, a short
+comment, and how long they'll be there (5, 10, 15, 30, or 60 minutes) —
+and appears on a public, auto-refreshing list until the time runs out,
+they QSY by spotting again, or they hit **QRT**. The spot is also
+relayed to the DX cluster network, so it shows up on DXWatch, DX Summit,
+HamQTH, and every other cluster-fed site.
+
+Part of the same family as the club chat (`/chat/`) and WAS/DX awards
+(`/awards/`): PHP 7.4 + SQLite, one shared login, no framework, no
+build step. Installs as `fpqrp.org/spot/`.
+
+## How it works
+
+- **Two public tables, no login to view.**
+  - **Piggies in the Sty** — members who spotted themselves here:
+    callsign, FP number (or Javelina badge), first name, state,
+    frequency, band, mode, power, comment, spotted time (UTC), and
+    minutes remaining.
+  - **Piggies in the Wild** — Flying Pigs spotted *elsewhere* in the
+    last 30 minutes (configurable): DX cluster spots and RBN skimmer
+    reports matched against the club roster, with Cluster/RBN badges,
+    spotter or best skimmer + SNR, and age. A member can appear in
+    both tables — self-spotted *and* heard by the skimmers.
+  Band filter chips filter both; the lists poll every 30 seconds.
+- **Login to spot.** Same account as awards/chat (shared `FPSESSION`
+  cookie + shared `was.sqlite`). Javelina (non-member) chat accounts
+  can spot too, shown with a Javelina badge and no FP number.
+- **One active spot per member.** Spotting again updates frequency /
+  mode / comment and resets the expiry — that's the QSY path. **QRT**
+  removes you immediately. Expired spots leave the list automatically;
+  rows are kept 30 days for the admin history, then pruned.
+- **Admin view** (`admin.php`, existing club admins): active spots,
+  remove-a-spot, cluster relay log, recent history.
+
+## Inbound spots (Piggies in the Wild)
+
+External data comes from the **HamQTH API v2** — no login or API key.
+*Data provided by HamQTH.com* (credited on the page).
+
+- Cluster: `GET https://www.hamqth.com/api/v2/spots?limit=200`
+- RBN: `GET https://www.hamqth.com/api/v2/rbn?maxAge=1800`
+
+Both are fetched broad and filtered server-side against the living
+roster (Silent Keys excluded; portable forms like `AC9HP/P`,
+`AC9HP/QRP`, `W1/AC9HP` match; W8PIG is included as club station) —
+the API's `calls=` filter caps at 30 callsigns, far fewer than the
+roster. Matched spots accumulate in SQLite, because the cluster's
+newest-200 window can cover only minutes during a contest.
+
+Refresh is lazy: when the list is requested and the cache is older
+than `FPSPOT_EXTERNAL_REFRESH_SECONDS` (default 60, never under 15 —
+HamQTH asks for no more often than every 15 seconds). Fetch failures
+serve the stale cache with its "last updated" time. For continuous
+accumulation even when nobody has the page open, run the CLI poller
+from hosting cron every minute:
+
+```
+* * * * * /usr/bin/php /home/you/public_html/spot/poll.php
+```
+
+`poll.php` refuses to run over the web. Config flags:
+`FPSPOT_EXTERNAL_ENABLED`, `FPSPOT_EXTERNAL_CLUSTER`,
+`FPSPOT_EXTERNAL_RBN`, `FPSPOT_EXTERNAL_REFRESH_SECONDS`,
+`FPSPOT_EXTERNAL_WINDOW_MIN` (display window, default 30).
+Cluster + RBN rows for the same member within ~1 kHz merge into one
+Wild row with both badges.
+
+## Cluster relay
+
+When a member spots (or QSYs), the server relays **one** spot by
+telnet to a configured DX cluster node:
+
+```
+DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP
+```
+
+The spotter shows as the club callsign (**W8PIG** by default); the
+spotted station is the member. Posting once to any node propagates
+across the whole cluster network — aggregators like DXWatch pick it up
+from the network. You do **not** post to each website, and there is no
+API key for DXWatch to get.
+
+Safety rails, all deliberate:
+
+- **Ships disabled.** Nothing is sent anywhere until an admin enables
+  it in `config.local.php` (below).
+- **Test mode first.** With test mode on, the relay connects and logs
+  in but sends **no spot**, and tells the member exactly that. (Some
+  nodes accept a `DXTEST` command; many don't, so this app never
+  relies on it.)
+- **Rate limit:** one cluster relay per member per 10 minutes
+  (configurable). The FP page itself updates immediately, always —
+  only the cluster copy is held, and the member is told.
+- **Failures are non-fatal.** Short socket timeouts; if the node is
+  unreachable the spot still stands on the FP page, the member sees
+  that the relay failed, and the detail lands in the admin relay log.
+- **Comments are sanitised** (newlines/control characters stripped) at
+  save time and again when the cluster command is built, so a comment
+  can't inject extra telnet commands.
+
+### Before enabling the relay — checklist for Wayne/Jim
+
+1. **Pick a node** and ask its sysop about posting as **W8PIG** from a
+   web server. Many nodes require registration/password for the login
+   callsign; some restrict spots from non-local or automated sources.
+   Get that permission first — it's the club callsign on every spot.
+2. **Check outbound telnet from the hosting.** Shared hosting often
+   blocks outbound connections, especially to port 7300. Enable the
+   relay in **test mode** (below), spot yourself, and read the result
+   on the page / in `admin.php`'s relay log. "Connect failed" with
+   everything else correct usually means the host blocks it — ask the
+   host, or pick a node listening on an alternate port if offered.
+3. **Then turn test mode off** and spot yourself once, for real, and
+   confirm it appears on DXWatch / your usual cluster client.
+4. Mind etiquette: self-spotting is accepted for QRP/club activity on
+   most nodes but frowned on in some contests. The rate limit helps;
+   the club may also want a note to members about contest weekends.
+
+## Install
+
+1. Upload the `flying-pigs-spot/` folder to the web root as `spot/`,
+   next to `chat/` and `awards/`.
+2. Defaults assume the awards database at
+   `public_html/fpwas-data/was.sqlite` (shared mode: roster, accounts,
+   and spots tables all in one DB, exactly like chat). If yours lives
+   elsewhere, create `spot/config.local.php`:
+
+   ```php
+   <?php
+   define('FPSPOT_WAS_DB_PATH', '/home/youruser/fpwas-data/was.sqlite');
+   ```
+
+   For standalone mode (no awards DB), set `FPSPOT_WAS_DB_PATH` to
+   `''`; the app uses its own DB outside the folder and members log in
+   with callsign + FP number against a roster seeded from a
+   `members.csv` you supply (`fpn,callsign,firstname,state,is_sk,is_admin`).
+   The roster CSV is **not** in this repo (member privacy).
+3. Visit `spot/install.php` once (creates the spots tables; seeds the
+   roster in standalone mode), then **delete `install.php`**.
+4. Check the page: public list loads, login works with an awards/chat
+   password, a test spot appears and expires/QRTs.
+
+### Enabling the cluster relay
+
+In `spot/config.local.php` (never committed — it's in `.gitignore`):
+
+```php
+<?php
+define('FPSPOT_CLUSTER_ENABLED', true);
+define('FPSPOT_CLUSTER_HOST', 'your.node.example');
+define('FPSPOT_CLUSTER_PORT', 7300);
+define('FPSPOT_CLUSTER_CALL', 'W8PIG');
+define('FPSPOT_CLUSTER_PASSWORD', '');   // only if the node requires one
+define('FPSPOT_CLUSTER_TEST_MODE', true); // login-only until verified
+```
+
+Spot yourself, confirm "test mode (login checked OK)" on the page and
+`test_ok` in the admin relay log, then set `FPSPOT_CLUSTER_TEST_MODE`
+to `false`.
+
+## Configuration reference (`config.php`)
+
+Durations offered and default, history retention, poll interval, admin
+list (same pairs as awards; roster admin flag also counts), database
+paths, awards/chat URLs, and all cluster settings (host, port, login
+call, password, enabled, test mode, minimum relay interval, timeouts).
+Anything server-specific belongs in `config.local.php`, which is loaded
+first and wins.
+
+## Privacy & abuse
+
+Only callsign, FP number, first name, and state are ever displayed —
+the same public set as the game and chat. No emails, passwords, or
+roster data leave the server. Spotting requires login; forms carry
+CSRF tokens; frequency must be inside a listed amateur band
+(160m–2m); comments are length-capped and sanitised; Silent Key
+callsigns cannot log in.
+
+## Tests
+
+```
+php tests/run-tests.php
+```
+
+CLI suite against a temp standalone DB and a **local mock cluster
+node** (`tests/mock-cluster.php`) — it never connects to a real node.
+Covers band derivation/validation, durations, expiry filtering, QSY
+update, QRT, Javelina spots, comment/telnet-injection sanitisation,
+cluster command formatting, relay success / rate-limit / refused /
+hanging-node paths, CSRF, and the standalone login gate (including
+Silent Key refusal).
+
+## Files
+
+```
+index.php        Sty + Wild tables, login, spot/QSY/QRT forms
+api.php          JSON Sty + Wild lists (polled)
+admin.php        admin spots + relay log
+config.php       configuration (config.local.php overrides, unshipped)
+db.php           database, session/SSO, spot logic
+cluster.php      DX cluster telnet relay (outbound)
+external.php     HamQTH cluster/RBN inbound spots (Wild table)
+poll.php         optional cron poller for inbound accumulation
+install.php      one-time setup - DELETE after running
+assets/          spot.css, spot.js
+tests/           run-tests.php, mock-cluster.php
+```
+
+73, and see you on the list — W8PIG

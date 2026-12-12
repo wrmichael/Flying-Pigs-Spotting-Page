@@ -1,0 +1,11 @@
+# Server-only config: cluster password, local paths. NEVER commit.
+config.local.php
+# Member roster - private, never in the repo.
+members.csv
+# Databases and SQLite sidecars.
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+data/*
+!data/.htaccess

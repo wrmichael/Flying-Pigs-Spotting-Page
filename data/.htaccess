@@ -1,0 +1,5 @@
+# Fallback only: the database should live OUTSIDE the web root
+# (see config.php / README.md). If it must live here, this
+# file denies all web access to this directory under Apache.
+Require all denied
+Deny from all

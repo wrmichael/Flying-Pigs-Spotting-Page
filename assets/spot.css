@@ -1,0 +1,51 @@
+/* Flying Pigs Spotting Page - club look, phone-first */
+:root { --ink:#22201c; --paper:#f7f3ea; --panel:#fffdf7; --accent:#8a5a1e;
+  --accent2:#b5792a; --ok:#2e6b30; --bad:#a33; --line:#ddd2bd; }
+* { box-sizing:border-box; }
+body { margin:0 auto; max-width:860px; padding:0 14px 40px;
+  font-family:Georgia,'Times New Roman',serif; color:var(--ink);
+  background:var(--paper); line-height:1.45; }
+.banner { display:flex; gap:14px; align-items:center; padding:18px 4px 8px; }
+.banner .pig { font-size:52px; line-height:1; }
+h1 { margin:0; font-size:1.7rem; color:var(--accent); }
+.tagline { margin:2px 0 0; font-style:italic; }
+.panel { background:var(--panel); border:1px solid var(--line);
+  border-radius:10px; padding:14px 16px; margin:14px 0; }
+.panel h2 { margin-top:0; font-size:1.15rem; color:var(--accent); }
+.notice { background:#e9f3e4; border:1px solid #b9d3ae; border-radius:8px; padding:10px 12px; }
+.error { background:#f9e6e6; border:1px solid #e0b3b3; border-radius:8px; padding:10px 12px; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+.chip { font:inherit; font-size:.85rem; padding:4px 10px; border-radius:999px;
+  border:1px solid var(--line); background:#fff; cursor:pointer; }
+.chip.active { background:var(--accent2); color:#fff; border-color:var(--accent2); }
+.spot-row { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline;
+  padding:9px 2px; border-bottom:1px dashed var(--line); }
+.spot-row:last-child { border-bottom:none; }
+.spot-call { font-weight:bold; font-size:1.1rem; }
+.spot-freq { font-variant-numeric:tabular-nums; font-weight:bold; }
+.badge { font-size:.75rem; background:#efe3cb; border:1px solid var(--line);
+  border-radius:999px; padding:1px 8px; }
+.minutes { margin-left:auto; font-size:.85rem; color:#6b6250; white-space:nowrap; }
+.empty { font-style:italic; color:#6b6250; }
+.count { font-size:.9rem; color:#6b6250; font-weight:normal; }
+.fineprint { font-size:.82rem; color:#6b6250; }
+form.grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+form.grid label { display:flex; flex-direction:column; gap:4px; font-size:.92rem; }
+form.grid label.wide { grid-column:1 / -1; }
+input, select { font:inherit; padding:9px; border:1px solid var(--line);
+  border-radius:8px; background:#fff; width:100%; }
+button { font:inherit; padding:9px 16px; border-radius:8px; cursor:pointer;
+  border:1px solid var(--line); background:#fff; }
+button.primary { background:var(--accent2); color:#fff; border-color:var(--accent2);
+  font-weight:bold; grid-column:1 / -1; }
+button.danger { color:var(--bad); border-color:#e0b3b3; }
+form.inline { display:inline-block; margin:10px 8px 0 0; }
+table.log { border-collapse:collapse; width:100%; font-size:.85rem; }
+table.log th, table.log td { text-align:left; padding:5px 6px;
+  border-bottom:1px solid var(--line); vertical-align:top; }
+footer { text-align:center; color:#6b6250; font-size:.9rem; margin-top:24px; }
+a { color:var(--accent); }
+@media (max-width:560px) {
+  form.grid { grid-template-columns:1fr; }
+  .minutes { margin-left:0; }
+}
