@@ -173,6 +173,13 @@ $shared = fpspot_is_shared();
 </section>
 <?php endif; ?>
 
+<div class="table-search">
+  <input type="search" id="spot-search" autocomplete="off"
+         placeholder="Search call, FP#, name, state, freq&hellip;"
+         aria-label="Search both tables">
+  <button type="button" id="spot-search-clear" class="search-clear"
+          aria-label="Clear search" hidden>&times;</button>
+</div>
 <div id="band-chips" class="chips" role="group" aria-label="Filter by band">
   <button type="button" data-band="" class="chip active">All bands</button>
   <?php foreach (array_keys(fpspot_bands()) as $b): ?>
@@ -232,8 +239,8 @@ $shared = fpspot_is_shared();
     <p>This table works the other way: it watches the DX cluster, the
     RBN skimmers, and PSK Reporter (for FT8/FT4 piggies) for Flying
     Pigs already on the air, whether or not they spotted themselves
-    here - with who heard them, and how long ago. Band and mode
-    chips filter both tables.</p>
+    here - with who heard them, and how long ago. The search box
+    and the band and mode chips filter both tables.</p>
     <p class="splash-fine">QRP power, honest frequencies, and one cluster
     spot per <?php echo (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN; ?> minutes
     keep everybody happy. You can reopen this any time with the
@@ -244,6 +251,7 @@ $shared = fpspot_is_shared();
 
 <script>var FPSPOT_POLL_SECONDS = <?php echo (int)FPSPOT_POLL_SECONDS; ?>;</script>
 <script src="assets/mode-filter.js"></script>
+<script src="assets/table-search.js"></script>
 <script src="assets/spot.js"></script>
 </body>
 </html>

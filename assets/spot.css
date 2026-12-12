@@ -21,6 +21,16 @@ h1 { margin:0; font-size:1.7rem; color:var(--accent); }
 .chip { font:inherit; font-size:.85rem; padding:4px 10px; border-radius:999px;
   border:1px solid var(--line); background:#fff; cursor:pointer; }
 .chip.active { background:var(--accent2); color:#fff; border-color:var(--accent2); }
+.table-search { position:relative; max-width:340px; margin:10px 0 2px; }
+.table-search input { font:inherit; font-size:.92rem; width:100%;
+  padding:6px 30px 6px 12px; border:1px solid var(--line);
+  border-radius:999px; background:#fff; color:var(--ink); }
+.table-search input:focus { outline:2px solid var(--accent2);
+  outline-offset:1px; }
+.search-clear { position:absolute; right:4px; top:50%;
+  transform:translateY(-50%); border:none; background:none;
+  font-size:1.15rem; line-height:1; padding:2px 8px; cursor:pointer;
+  color:#6b6250; }
 .badge { font-size:.75rem; background:#efe3cb; border:1px solid var(--line);
   border-radius:999px; padding:1px 8px; white-space:nowrap; }
 .badge.src-rbn { background:#e2ecf7; border-color:#b9cde4; }

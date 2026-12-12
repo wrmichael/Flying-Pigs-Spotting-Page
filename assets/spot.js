@@ -1,5 +1,6 @@
 // Flying Pigs Spotting Page - splash, poll Sty + Wild tables,
-// band + mode filters (both tables, persisted in localStorage).
+// band + mode filters (both tables, persisted in localStorage)
+// and a live search box over every field (not persisted).
 (function () {
   // --- splash: show on first visit, remember dismissal ---
   var splash = document.getElementById('splash');
@@ -43,6 +44,7 @@
   // --- tables ---
   var band = '';
   var modeFilter = '';
+  var searchQuery = '';
   var lastData = null;
   try {
     band = window.localStorage.getItem('fpspot_filter_band') || '';
@@ -51,6 +53,20 @@
   function matchesMode(m) {
     return !modeFilter || (window.FPModeFilter
       && window.FPModeFilter.matchesMode(m, modeFilter));
+  }
+  function matchesSearch(s) {
+    return !searchQuery || (window.FPTableSearch
+      && window.FPTableSearch.matchesSearch(s, searchQuery));
+  }
+  function visible(allSpots) {
+    return allSpots.filter(function (s) {
+      return matchesMode(s.mode) && matchesSearch(s);
+    });
+  }
+  function countLabel(shown, total, noun) {
+    if (!shown) return '';
+    return '(' + shown + (searchQuery && shown !== total
+      ? ' of ' + total : '') + ' ' + noun + ')';
   }
   function filterLabel() {
     var bits = [];
@@ -84,12 +100,16 @@
     }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
   }
   function renderSty(allSpots) {
-    var spots = allSpots.filter(function (s) { return matchesMode(s.mode); });
-    styCount.textContent = spots.length ? '(' + spots.length + ' on the air)' : '';
+    var spots = visible(allSpots);
+    styCount.textContent = countLabel(spots.length, allSpots.length,
+      'on the air');
     if (!spots.length) {
-      styEl.innerHTML = '<p class="empty">No piggies in the Sty' +
-        esc(filterLabel()) +
-        ' right now. Going on the air? Spot yourself at the top and be the first.</p>';
+      styEl.innerHTML = searchQuery
+        ? '<p class="empty">No piggies in the Sty match &lsquo;' +
+          esc(searchQuery) + '&rsquo;' + esc(filterLabel()) + '.</p>'
+        : '<p class="empty">No piggies in the Sty' +
+          esc(filterLabel()) +
+          ' right now. Going on the air? Spot yourself at the top and be the first.</p>';
       return;
     }
     var headers = [
@@ -115,8 +135,9 @@
     styEl.innerHTML = table(headers, rows);
   }
   function renderWild(allSpots, data) {
-    var spots = allSpots.filter(function (s) { return matchesMode(s.mode); });
-    wildCount.textContent = spots.length ? '(' + spots.length + ' heard)' : '';
+    var spots = visible(allSpots);
+    wildCount.textContent = countLabel(spots.length, allSpots.length,
+      'heard');
     wildUpd.textContent = data.external_updated_utc
       ? 'External data updated ' + data.external_updated_utc + ' UTC.' : '';
     if (!data.external_enabled) {
@@ -124,10 +145,14 @@
       return;
     }
     if (!spots.length) {
-      wildEl.innerHTML = '<p class="empty">No piggies heard in the wild' +
-        esc(filterLabel()) +
-        ' in the last ' + data.external_window_min +
-        ' minutes. The skimmers are listening - be the first squeal.</p>';
+      wildEl.innerHTML = searchQuery
+        ? '<p class="empty">No piggies in the wild match &lsquo;' +
+          esc(searchQuery) + '&rsquo;' + esc(filterLabel()) +
+          ' in the last ' + data.external_window_min + ' minutes.</p>'
+        : '<p class="empty">No piggies heard in the wild' +
+          esc(filterLabel()) +
+          ' in the last ' + data.external_window_min +
+          ' minutes. The skimmers are listening - be the first squeal.</p>';
       return;
     }
     var headers = [
@@ -206,14 +231,48 @@
     try { window.localStorage.setItem('fpspot_filter_band', band); } catch (e) {}
     poll();
   });
-  wireChips('#mode-chips', 'data-mode', modeFilter, function (v) {
-    modeFilter = v;
-    try { window.localStorage.setItem('fpspot_filter_mode', modeFilter); } catch (e) {}
+  function rerender() {
     if (lastData) {
       renderSty(lastData.sty || []);
       renderWild(lastData.wild || [], lastData);
     } else poll();
+  }
+  wireChips('#mode-chips', 'data-mode', modeFilter, function (v) {
+    modeFilter = v;
+    try { window.localStorage.setItem('fpspot_filter_mode', modeFilter); } catch (e) {}
+    rerender();
   });
+  // Search: live as you type, both tables, combined with the
+  // chips. Not persisted - a stale query would hide piggies.
+  var searchEl = document.getElementById('spot-search');
+  var searchClear = document.getElementById('spot-search-clear');
+  if (searchEl) {
+    var searchTimer = null;
+    function applySearch() {
+      searchQuery = searchEl.value.trim();
+      if (searchClear) searchClear.hidden = !searchEl.value;
+      rerender();
+    }
+    searchEl.addEventListener('input', function () {
+      if (searchClear) searchClear.hidden = !searchEl.value;
+      window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(applySearch, 120);
+    });
+    searchEl.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && searchEl.value) {
+        ev.stopPropagation();
+        searchEl.value = '';
+        window.clearTimeout(searchTimer);
+        applySearch();
+      }
+    });
+    if (searchClear) searchClear.addEventListener('click', function () {
+      searchEl.value = '';
+      window.clearTimeout(searchTimer);
+      applySearch();
+      searchEl.focus();
+    });
+  }
   poll();
   setInterval(poll, Math.max(10, window.FPSPOT_POLL_SECONDS || 30) * 1000);
 })();

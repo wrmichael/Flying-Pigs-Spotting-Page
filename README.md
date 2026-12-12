@@ -28,7 +28,13 @@ build step. Installs as `fpqrp.org/spot/`.
     by the skimmers.
   Band and mode filter chips (All / CW / SSB / FT8-Digi) filter
   both tables and are remembered in localStorage; the lists poll
-  every 30 seconds. Compact header with the club logo
+  every 30 seconds. A search box above the chips filters both
+  tables live as you type, matching every displayed field —
+  callsign, FP# (57, -57, fp57 and fp-57 all work), partial name,
+  state/country, frequency (kHz or MHz), band, mode, comment,
+  source/spotter detail; multi-word queries require every term.
+  The search query is deliberately not persisted, so a stale
+  search never hides piggies on the next visit. Compact header with the club logo
   (`assets/flying-pigs-logo.svg`, also the favicon; larger on the
   splash) — real estate belongs to the tables.
 - **Login to spot.** Same account as awards/chat (shared `FPSESSION`
@@ -243,8 +249,9 @@ Silent Key refusal), HamQTH cluster/RBN parsing + merge, and the
 PSK Reporter sweep (fixture XML parse, roster/SK filtering,
 receiver-count/best-SNR aggregation, 5-minute floor,
 stale-on-failure, PSK+cluster digital merge). Mode-chip
-classification is unit-tested under node:
-`node tests/filter-test.js`. HTTP end-to-end:
+classification and table search are unit-tested under node:
+`node tests/filter-test.js` and `node tests/search-test.js`.
+HTTP end-to-end:
 `PHP_BIN=php bash tests/http-test.sh`.
 
 ## Files
@@ -259,8 +266,10 @@ cluster.php      DX cluster telnet relay (outbound)
 external.php     HamQTH cluster/RBN + PSK Reporter inbound (Wild)
 poll.php         optional cron poller for inbound accumulation
 install.php      one-time setup - DELETE after running
-assets/          spot.css, spot.js, mode-filter.js, flying-pigs-logo.svg
-tests/           run-tests.php, http-test.sh, filter-test.js, mock-cluster.php
+assets/          spot.css, spot.js, mode-filter.js, table-search.js,
+                 flying-pigs-logo.svg
+tests/           run-tests.php, http-test.sh, filter-test.js,
+                 search-test.js, mock-cluster.php
 ```
 
 73, and see you on the list — W8PIG
