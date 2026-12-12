@@ -1,5 +1,45 @@
-// Flying Pigs Spotting Page - poll Sty + Wild lists, band filter.
+// Flying Pigs Spotting Page - splash, poll Sty + Wild tables, band filter.
 (function () {
+  // --- splash: show on first visit, remember dismissal ---
+  var splash = document.getElementById('splash');
+  var SPLASH_KEY = 'fpspot_splash_seen';
+  function splashSeen() {
+    try { return window.localStorage.getItem(SPLASH_KEY) === '1'; }
+    catch (e) { return false; }
+  }
+  function openSplash() {
+    if (!splash) return;
+    splash.hidden = false;
+    var btn = document.getElementById('splash-close');
+    if (btn) btn.focus();
+  }
+  function closeSplash() {
+    if (!splash) return;
+    splash.hidden = true;
+    try { window.localStorage.setItem(SPLASH_KEY, '1'); } catch (e) {}
+  }
+  if (splash) {
+    var closeBtn = document.getElementById('splash-close');
+    if (closeBtn) closeBtn.addEventListener('click', closeSplash);
+    splash.addEventListener('click', function (ev) {
+      if (ev.target === splash) closeSplash();
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (!splash.hidden && (ev.key === 'Enter' || ev.key === 'Escape')) {
+        closeSplash();
+      }
+    });
+    ['splash-open', 'splash-open-footer'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener('click', function (ev) {
+        ev.preventDefault();
+        openSplash();
+      });
+    });
+    if (!splashSeen()) openSplash();
+  }
+
+  // --- tables ---
   var band = '';
   var styEl = document.getElementById('sty-list');
   var wildEl = document.getElementById('wild-list');
@@ -15,31 +55,45 @@
   function fmtFreq(khz) {
     return (Math.round(khz * 10) / 10).toString().replace(/\.0$/, '');
   }
-  function whoBadge(s) {
+  function fpCell(s) {
     if (s.is_javelina) return '<span class="badge">Javelina</span>';
-    if (s.fpn) return '<span class="badge">FP ' + s.fpn + '</span>';
-    return '<span class="badge">Club station</span>';
+    if (s.fpn) return esc(s.fpn);
+    return '<span class="badge">Club</span>';
+  }
+  function table(headers, rows) {
+    return '<table class="spots"><thead><tr>' + headers.map(function (h) {
+      return '<th' + (h.num ? ' class="num"' : '') + '>' + h.label + '</th>';
+    }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
   }
   function renderSty(spots) {
     styCount.textContent = spots.length ? '(' + spots.length + ' on the air)' : '';
     if (!spots.length) {
       styEl.innerHTML = '<p class="empty">No piggies in the Sty' +
         (band ? ' on ' + esc(band) : '') +
-        ' right now. Going on the air? Spot yourself below and be the first.</p>';
+        ' right now. Going on the air? Spot yourself at the top and be the first.</p>';
       return;
     }
-    styEl.innerHTML = spots.map(function (s) {
-      var nameState = [s.name, s.state].filter(Boolean).join(', ');
-      var power = s.power_w != null ? ' &middot; ' + s.power_w + ' W' : '';
-      var comment = s.comment ? ' &middot; ' + esc(s.comment) : '';
-      return '<div class="spot-row">' +
-        '<span class="spot-call">' + esc(s.callsign) + '</span> ' + whoBadge(s) +
-        (nameState ? ' <span>' + esc(nameState) + '</span>' : '') +
-        '<span class="spot-freq">' + fmtFreq(s.freq_khz) + ' kHz</span>' +
-        '<span>' + esc(s.band) + ' ' + esc(s.mode) + power + comment + '</span>' +
-        '<span class="minutes">spotted ' + esc(s.spotted_utc) + ' UTC &middot; ' +
-        s.minutes_left + ' min left</span></div>';
-    }).join('');
+    var headers = [
+      { label: 'Callsign' }, { label: 'FP #', num: true }, { label: 'Name' },
+      { label: 'State' }, { label: 'Freq (kHz)', num: true }, { label: 'Band' },
+      { label: 'Mode' }, { label: 'Power', num: true }, { label: 'Comment' },
+      { label: 'Spotted (UTC)', num: true }, { label: 'Time left', num: true }
+    ];
+    var rows = spots.map(function (s) {
+      return '<tr>' +
+        '<td class="call">' + esc(s.callsign) + '</td>' +
+        '<td class="num">' + fpCell(s) + '</td>' +
+        '<td>' + esc(s.name || '') + '</td>' +
+        '<td>' + esc(s.state || '') + '</td>' +
+        '<td class="num freq">' + fmtFreq(s.freq_khz) + '</td>' +
+        '<td class="nowrap">' + esc(s.band) + '</td>' +
+        '<td>' + esc(s.mode) + '</td>' +
+        '<td class="num">' + (s.power_w != null ? esc(s.power_w) + ' W' : '') + '</td>' +
+        '<td class="comment">' + esc(s.comment || '') + '</td>' +
+        '<td class="num dim">' + esc(s.spotted_utc) + '</td>' +
+        '<td class="num nowrap">' + s.minutes_left + ' min</td></tr>';
+    });
+    styEl.innerHTML = table(headers, rows);
   }
   function renderWild(spots, data) {
     wildCount.textContent = spots.length ? '(' + spots.length + ' heard)' : '';
@@ -56,27 +110,38 @@
         ' minutes. The skimmers are listening - be the first squeal.</p>';
       return;
     }
-    wildEl.innerHTML = spots.map(function (s) {
-      var nameState = [s.name, s.state].filter(Boolean).join(', ');
+    var headers = [
+      { label: 'Callsign' }, { label: 'FP #', num: true }, { label: 'Name' },
+      { label: 'State' }, { label: 'Freq (kHz)', num: true }, { label: 'Band' },
+      { label: 'Mode' }, { label: 'Source' }, { label: 'Spotted by / SNR' },
+      { label: 'Comment' }, { label: 'Age', num: true }
+    ];
+    var rows = spots.map(function (s) {
       var badges = s.sources.map(function (src) {
-        return '<span class="badge">' + (src === 'rbn' ? 'RBN' : 'Cluster') + '</span>';
+        return '<span class="badge src-' + esc(src) + '">' +
+          (src === 'rbn' ? 'RBN' : 'Cluster') + '</span>';
       }).join(' ');
-      var via = '';
-      if (s.spotter) via += ' &middot; spotted by ' + esc(s.spotter);
+      var via = [];
+      if (s.spotter) via.push(esc(s.spotter));
       if (s.skimmer) {
-        via += ' &middot; heard by ' + esc(s.skimmer) +
-          (s.snr != null ? ' (' + (s.snr > 0 ? '+' : '') + s.snr + ' dB)' : '');
+        via.push(esc(s.skimmer) +
+          (s.snr != null ? ' (' + (s.snr > 0 ? '+' : '') + s.snr + ' dB)' : ''));
       }
-      var comment = s.comment ? ' &middot; ' + esc(s.comment) : '';
       var age = s.age_min === 0 ? 'just now' : s.age_min + ' min ago';
-      return '<div class="spot-row">' +
-        '<span class="spot-call">' + esc(s.callsign) + '</span> ' + whoBadge(s) +
-        ' ' + badges +
-        (nameState ? ' <span>' + esc(nameState) + '</span>' : '') +
-        '<span class="spot-freq">' + fmtFreq(s.freq_khz) + ' kHz</span>' +
-        '<span>' + esc(s.band) + ' ' + esc(s.mode) + via + comment + '</span>' +
-        '<span class="minutes">' + age + '</span></div>';
-    }).join('');
+      return '<tr>' +
+        '<td class="call">' + esc(s.callsign) + '</td>' +
+        '<td class="num">' + fpCell(s) + '</td>' +
+        '<td>' + esc(s.name || '') + '</td>' +
+        '<td>' + esc(s.state || '') + '</td>' +
+        '<td class="num freq">' + fmtFreq(s.freq_khz) + '</td>' +
+        '<td class="nowrap">' + esc(s.band) + '</td>' +
+        '<td>' + esc(s.mode) + '</td>' +
+        '<td class="nowrap">' + badges + '</td>' +
+        '<td class="nowrap">' + via.join(' &middot; ') + '</td>' +
+        '<td class="comment">' + esc(s.comment || '') + '</td>' +
+        '<td class="num nowrap">' + age + '</td></tr>';
+    });
+    wildEl.innerHTML = table(headers, rows);
   }
   function poll() {
     fetch('api.php' + (band ? '?band=' + encodeURIComponent(band) : ''),

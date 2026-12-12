@@ -62,64 +62,26 @@ $shared = fpspot_is_shared();
 <body>
 <header class="banner">
   <div class="pig" aria-hidden="true">&#128055;</div>
-  <div>
+  <div class="banner-text">
     <h1>Flying Pigs Spotting Page</h1>
     <p class="tagline">Club station W8PIG &middot; who's on the air right now</p>
   </div>
+  <button type="button" id="splash-open" class="about-btn"
+          title="What is this page?">About&nbsp;?</button>
 </header>
 
 <?php if ($notice !== ''): ?><p class="notice"><?php echo fpspot_h($notice); ?></p><?php endif; ?>
 <?php if ($error !== ''): ?><p class="error"><?php echo fpspot_h($error); ?></p><?php endif; ?>
 
-<section class="panel help">
-  <h2>How it works</h2>
-  <p>Going on the air? Log in, enter your frequency, and pick how long
-  you'll be there (5&ndash;60 minutes). You appear on this list until the
-  time runs out, you QSY by spotting again, or you hit QRT. Your spot is
-  also relayed to the DX cluster network as <strong>W8PIG</strong> spotting
-  you, so it shows up on DXWatch and the other cluster sites. The
-  <strong>Piggies in the Wild</strong> table works the other way: it watches
-  the cluster and the RBN skimmers for Flying Pigs already on the air,
-  whether or not they spotted themselves here. QRP power,
-  honest frequencies, and one cluster spot per
-  <?php echo (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN; ?> minutes keep everybody happy.</p>
-</section>
-
-<div id="band-chips" class="chips" role="group" aria-label="Filter by band">
-  <button type="button" data-band="" class="chip active">All bands</button>
-  <?php foreach (array_keys(fpspot_bands()) as $b): ?>
-  <button type="button" data-band="<?php echo fpspot_h($b); ?>" class="chip"><?php echo fpspot_h($b); ?></button>
-  <?php endforeach; ?>
-</div>
-
-<section class="panel">
-  <h2>Piggies in the Sty <span id="sty-count" class="count"></span></h2>
-  <p class="fineprint">Members who spotted themselves on this page, for as
-  long as they chose. Spot yourself below to join them.</p>
-  <div id="sty-list"><p class="empty">Loading&hellip;</p></div>
-</section>
-
-<section class="panel">
-  <h2>Piggies in the Wild <span id="wild-count" class="count"></span></h2>
-  <p class="fineprint">Flying Pigs spotted elsewhere in the last
-  <?php echo (int)FPSPOT_EXTERNAL_WINDOW_MIN; ?> minutes - DX cluster spots
-  and RBN skimmer reports, matched against the club roster.
-  <span id="wild-updated"></span></p>
-  <div id="wild-list"><p class="empty">Loading&hellip;</p></div>
-  <p class="fineprint">External spot data provided by
-  <a href="https://www.hamqth.com">HamQTH.com</a>.
-  Lists refresh automatically. Times UTC. <span id="spot-updated"></span></p>
-</section>
-
 <?php if (!$user): ?>
-<section class="panel">
+<section class="panel spot-panel">
   <h2>Spot yourself</h2>
-  <p>Members log in with your callsign and the same password you use on the
+  <p class="fineprint">Members: callsign + the same password as the
   <a href="<?php echo fpspot_h(FPSPOT_AWARDS_URL); ?>">awards page</a> and
   <a href="<?php echo fpspot_h(FPSPOT_CHAT_URL); ?>">chat</a> - one login for all three.
-  No account yet? Request a password on the awards page. Not an FP member?
-  Javelina accounts from the chat work here too, shown with a Javelina badge.</p>
-  <form method="post" class="grid">
+  No account yet? Request a password on the awards page. Javelina accounts
+  from the chat work here too, shown with a Javelina badge.</p>
+  <form method="post" class="grid login-grid">
     <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
     <input type="hidden" name="action" value="login">
     <label>Callsign
@@ -142,7 +104,7 @@ $shared = fpspot_is_shared();
   </form>
 </section>
 <?php else: ?>
-<section class="panel">
+<section class="panel spot-panel">
   <h2>Spot yourself, <?php echo fpspot_h($user['call']); ?><?php
     echo $user['is_javelina'] ? ' <span class="badge">Javelina</span>'
         : ' <span class="badge">FP ' . (int)$user['fpn'] . '</span>'; ?></h2>
@@ -152,7 +114,7 @@ $shared = fpspot_is_shared();
     (<?php echo fpspot_h($mySpot['band'] . ' ' . $mySpot['mode']); ?>).
     Spot again to QSY / extend, or QRT to come off the list.</p>
   <?php endif; ?>
-  <form method="post" class="grid">
+  <form method="post" class="grid spot-grid">
     <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
     <input type="hidden" name="action" value="spot">
     <label>Frequency (kHz) *
@@ -190,6 +152,7 @@ $shared = fpspot_is_shared();
     </label>
     <button type="submit" class="primary"><?php echo $mySpot ? 'Update my spot (QSY)' : 'Spot me'; ?></button>
   </form>
+  <div class="spot-actions">
   <?php if ($mySpot): ?>
   <form method="post" class="inline">
     <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
@@ -203,16 +166,71 @@ $shared = fpspot_is_shared();
     <button type="submit">Log out</button>
   </form>
   <?php if (fpspot_is_admin($pdo, $user)): ?>
-  <p><a href="admin.php">Admin: spots &amp; cluster relay log</a></p>
+  <a class="admin-link" href="admin.php">Admin: spots &amp; cluster relay log</a>
   <?php endif; ?>
+  </div>
 </section>
 <?php endif; ?>
+
+<div id="band-chips" class="chips" role="group" aria-label="Filter by band">
+  <button type="button" data-band="" class="chip active">All bands</button>
+  <?php foreach (array_keys(fpspot_bands()) as $b): ?>
+  <button type="button" data-band="<?php echo fpspot_h($b); ?>" class="chip"><?php echo fpspot_h($b); ?></button>
+  <?php endforeach; ?>
+</div>
+
+<section class="panel">
+  <h2>Piggies in the Sty <span id="sty-count" class="count"></span></h2>
+  <p class="fineprint">Members who spotted themselves on this page, for as
+  long as they chose.</p>
+  <div id="sty-list" class="table-wrap"><p class="empty">Loading&hellip;</p></div>
+</section>
+
+<section class="panel">
+  <h2>Piggies in the Wild <span id="wild-count" class="count"></span></h2>
+  <p class="fineprint">Flying Pigs spotted elsewhere in the last
+  <?php echo (int)FPSPOT_EXTERNAL_WINDOW_MIN; ?> minutes - DX cluster spots
+  and RBN skimmer reports, matched against the club roster.
+  <span id="wild-updated"></span></p>
+  <div id="wild-list" class="table-wrap"><p class="empty">Loading&hellip;</p></div>
+  <p class="fineprint">External spot data provided by
+  <a href="https://www.hamqth.com">HamQTH.com</a>.
+  Lists refresh automatically. Times UTC. <span id="spot-updated"></span></p>
+</section>
 
 <footer>
   <p>Flying Pigs International QRP Club &middot; W8PIG &middot;
   <a href="<?php echo fpspot_h(FPSPOT_CHAT_URL); ?>">Chat</a> &middot;
-  <a href="<?php echo fpspot_h(FPSPOT_AWARDS_URL); ?>">Awards</a></p>
+  <a href="<?php echo fpspot_h(FPSPOT_AWARDS_URL); ?>">Awards</a> &middot;
+  <a href="#" id="splash-open-footer">About this page</a></p>
 </footer>
+
+<div id="splash" class="splash" hidden role="dialog" aria-modal="true"
+     aria-labelledby="splash-title">
+  <div class="splash-card">
+    <div class="splash-pig" aria-hidden="true">&#128055;</div>
+    <h2 id="splash-title">Flying Pigs Spotting Page</h2>
+    <p class="splash-tag">Who's on the air right now, piggie-style.</p>
+    <h3>&#128055; Piggies in the Sty</h3>
+    <p>Going on the air? Log in at the top of the page (same password as
+    awards and chat), enter your frequency, mode and power, and pick how
+    long you'll be there - 5 to 60 minutes. You stay on the list until
+    the time runs out, you QSY by spotting again, or you hit QRT.
+    Your spot is also relayed to the DX cluster network as
+    <strong>W8PIG</strong> spotting you, so it shows up on DXWatch and
+    the other cluster sites.</p>
+    <h3>&#127795; Piggies in the Wild</h3>
+    <p>This table works the other way: it watches the DX cluster and the
+    RBN skimmers for Flying Pigs already on the air, whether or not they
+    spotted themselves here - with who heard them, and how long ago.</p>
+    <p class="splash-fine">QRP power, honest frequencies, and one cluster
+    spot per <?php echo (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN; ?> minutes
+    keep everybody happy. You can reopen this any time with the
+    <strong>About&nbsp;?</strong> button.</p>
+    <button type="button" id="splash-close" class="primary splash-btn">Got it - show me the piggies</button>
+  </div>
+</div>
+
 <script>var FPSPOT_POLL_SECONDS = <?php echo (int)FPSPOT_POLL_SECONDS; ?>;</script>
 <script src="assets/spot.js"></script>
 </body>

@@ -32,6 +32,16 @@ curl -s -c "$JAR" "http://127.0.0.1:$PORT/index.php" > "$TMP/page.html"
 grep -q 'Piggies in the Sty' "$TMP/page.html"; check "page shows Sty table" $((1-$?))
 grep -q 'Piggies in the Wild' "$TMP/page.html"; check "page shows Wild table" $((1-$?))
 grep -q 'HamQTH' "$TMP/page.html"; check "HamQTH credit present" $((1-$?))
+grep -q 'id="splash"' "$TMP/page.html"; check "splash screen present" $((1-$?))
+grep -q 'Got it - show me the piggies' "$TMP/page.html"; check "splash dismiss button" $((1-$?))
+grep -q 'id="splash-open"' "$TMP/page.html"; check "About button reopens splash" $((1-$?))
+# Login/spot panel must come before the tables
+python3 - "$TMP/page.html" <<'PY'
+import sys
+html = open(sys.argv[1]).read()
+sys.exit(0 if html.index('Spot yourself') < html.index('Piggies in the Sty') else 1)
+PY
+check "login/spot panel above tables" $((1-$?))
 TOKEN=$(csrf "$TMP/page.html")
 
 # Spot without login must be refused
