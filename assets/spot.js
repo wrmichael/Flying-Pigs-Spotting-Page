@@ -1,4 +1,5 @@
-// Flying Pigs Spotting Page - splash, poll Sty + Wild tables, band filter.
+// Flying Pigs Spotting Page - splash, poll Sty + Wild tables,
+// band + mode filters (both tables, persisted in localStorage).
 (function () {
   // --- splash: show on first visit, remember dismissal ---
   var splash = document.getElementById('splash');
@@ -41,6 +42,23 @@
 
   // --- tables ---
   var band = '';
+  var modeFilter = '';
+  var lastData = null;
+  try {
+    band = window.localStorage.getItem('fpspot_filter_band') || '';
+    modeFilter = window.localStorage.getItem('fpspot_filter_mode') || '';
+  } catch (e) {}
+  function matchesMode(m) {
+    return !modeFilter || (window.FPModeFilter
+      && window.FPModeFilter.matchesMode(m, modeFilter));
+  }
+  function filterLabel() {
+    var bits = [];
+    if (band) bits.push('on ' + band);
+    if (modeFilter) bits.push(modeFilter === 'DIGI' ? '(FT8/Digi)'
+      : '(' + modeFilter + ')');
+    return bits.length ? ' ' + bits.join(' ') : '';
+  }
   var styEl = document.getElementById('sty-list');
   var wildEl = document.getElementById('wild-list');
   var styCount = document.getElementById('sty-count');
@@ -65,11 +83,12 @@
       return '<th' + (h.num ? ' class="num"' : '') + '>' + h.label + '</th>';
     }).join('') + '</tr></thead><tbody>' + rows.join('') + '</tbody></table>';
   }
-  function renderSty(spots) {
+  function renderSty(allSpots) {
+    var spots = allSpots.filter(function (s) { return matchesMode(s.mode); });
     styCount.textContent = spots.length ? '(' + spots.length + ' on the air)' : '';
     if (!spots.length) {
       styEl.innerHTML = '<p class="empty">No piggies in the Sty' +
-        (band ? ' on ' + esc(band) : '') +
+        esc(filterLabel()) +
         ' right now. Going on the air? Spot yourself at the top and be the first.</p>';
       return;
     }
@@ -95,7 +114,8 @@
     });
     styEl.innerHTML = table(headers, rows);
   }
-  function renderWild(spots, data) {
+  function renderWild(allSpots, data) {
+    var spots = allSpots.filter(function (s) { return matchesMode(s.mode); });
     wildCount.textContent = spots.length ? '(' + spots.length + ' heard)' : '';
     wildUpd.textContent = data.external_updated_utc
       ? 'External data updated ' + data.external_updated_utc + ' UTC.' : '';
@@ -105,7 +125,7 @@
     }
     if (!spots.length) {
       wildEl.innerHTML = '<p class="empty">No piggies heard in the wild' +
-        (band ? ' on ' + esc(band) : '') +
+        esc(filterLabel()) +
         ' in the last ' + data.external_window_min +
         ' minutes. The skimmers are listening - be the first squeal.</p>';
       return;
@@ -118,14 +138,22 @@
     ];
     var rows = spots.map(function (s) {
       var badges = s.sources.map(function (src) {
-        return '<span class="badge src-' + esc(src) + '">' +
-          (src === 'rbn' ? 'RBN' : 'Cluster') + '</span>';
+        var label = src === 'rbn' ? 'RBN' : src === 'psk' ? 'PSK' : 'Cluster';
+        return '<span class="badge src-' + esc(src) + '">' + label + '</span>';
       }).join(' ');
       var via = [];
       if (s.spotter) via.push(esc(s.spotter));
       if (s.skimmer) {
         via.push(esc(s.skimmer) +
           (s.snr != null ? ' (' + (s.snr > 0 ? '+' : '') + s.snr + ' dB)' : ''));
+      }
+      if (s.psk_rx || s.psk_heard_by) {
+        var psk = 'heard by ' + (s.psk_rx || 1);
+        if (s.psk_snr != null) {
+          psk += ', best ' + (s.psk_snr > 0 ? '+' : '') + s.psk_snr + ' dB';
+          if (s.psk_heard_by) psk += ' (' + esc(s.psk_heard_by) + ')';
+        }
+        via.push(psk);
       }
       var age = s.age_min === 0 ? 'just now' : s.age_min + ' min ago';
       return '<tr>' +
@@ -149,21 +177,42 @@
       .then(function (r) { return r.json(); })
       .then(function (data) {
         if (!data.ok) return;
+        lastData = data;
         updEl.textContent = 'Updated ' + data.now_utc + ' UTC.';
         renderSty(data.sty || []);
         renderWild(data.wild || [], data);
       })
       .catch(function () { /* keep last good lists on a blip */ });
   }
-  document.querySelectorAll('#band-chips .chip').forEach(function (chip) {
-    chip.addEventListener('click', function () {
-      document.querySelectorAll('#band-chips .chip').forEach(function (c) {
-        c.classList.remove('active');
+  function wireChips(selector, attr, initial, onPick) {
+    document.querySelectorAll(selector + ' .chip').forEach(function (chip) {
+      if ((chip.getAttribute(attr) || '') === initial) {
+        document.querySelectorAll(selector + ' .chip').forEach(function (c) {
+          c.classList.remove('active');
+        });
+        chip.classList.add('active');
+      }
+      chip.addEventListener('click', function () {
+        document.querySelectorAll(selector + ' .chip').forEach(function (c) {
+          c.classList.remove('active');
+        });
+        chip.classList.add('active');
+        onPick(chip.getAttribute(attr) || '');
       });
-      chip.classList.add('active');
-      band = chip.getAttribute('data-band') || '';
-      poll();
     });
+  }
+  wireChips('#band-chips', 'data-band', band, function (v) {
+    band = v;
+    try { window.localStorage.setItem('fpspot_filter_band', band); } catch (e) {}
+    poll();
+  });
+  wireChips('#mode-chips', 'data-mode', modeFilter, function (v) {
+    modeFilter = v;
+    try { window.localStorage.setItem('fpspot_filter_mode', modeFilter); } catch (e) {}
+    if (lastData) {
+      renderSty(lastData.sty || []);
+      renderWild(lastData.wild || [], lastData);
+    } else poll();
   });
   poll();
   setInterval(poll, Math.max(10, window.FPSPOT_POLL_SECONDS || 30) * 1000);

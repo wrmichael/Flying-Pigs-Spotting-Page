@@ -58,10 +58,11 @@ $shared = fpspot_is_shared();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Flying Pigs Spotting Page - Who's On The Air</title>
 <link rel="stylesheet" href="assets/spot.css">
+<link rel="icon" type="image/svg+xml" href="assets/flying-pigs-logo.svg">
 </head>
 <body>
 <header class="banner">
-  <div class="pig" aria-hidden="true">&#128055;</div>
+  <img class="banner-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
   <div class="banner-text">
     <h1>Flying Pigs Spotting Page</h1>
     <p class="tagline">Club station W8PIG &middot; who's on the air right now</p>
@@ -178,6 +179,12 @@ $shared = fpspot_is_shared();
   <button type="button" data-band="<?php echo fpspot_h($b); ?>" class="chip"><?php echo fpspot_h($b); ?></button>
   <?php endforeach; ?>
 </div>
+<div id="mode-chips" class="chips" role="group" aria-label="Filter by mode">
+  <button type="button" data-mode="" class="chip active">All modes</button>
+  <button type="button" data-mode="CW" class="chip">CW</button>
+  <button type="button" data-mode="SSB" class="chip">SSB</button>
+  <button type="button" data-mode="DIGI" class="chip">FT8 / Digi</button>
+</div>
 
 <section class="panel">
   <h2>Piggies in the Sty <span id="sty-count" class="count"></span></h2>
@@ -189,12 +196,14 @@ $shared = fpspot_is_shared();
 <section class="panel">
   <h2>Piggies in the Wild <span id="wild-count" class="count"></span></h2>
   <p class="fineprint">Flying Pigs spotted elsewhere in the last
-  <?php echo (int)FPSPOT_EXTERNAL_WINDOW_MIN; ?> minutes - DX cluster spots
-  and RBN skimmer reports, matched against the club roster.
+  <?php echo (int)FPSPOT_EXTERNAL_WINDOW_MIN; ?> minutes - DX cluster spots,
+  RBN skimmer reports, and FT8/FT4 reception reports, matched
+  against the club roster.
   <span id="wild-updated"></span></p>
   <div id="wild-list" class="table-wrap"><p class="empty">Loading&hellip;</p></div>
   <p class="fineprint">External spot data provided by
-  <a href="https://www.hamqth.com">HamQTH.com</a>.
+  <a href="https://www.hamqth.com">HamQTH.com</a> and
+  <a href="https://pskreporter.info">PSKReporter.info</a>.
   Lists refresh automatically. Times UTC. <span id="spot-updated"></span></p>
 </section>
 
@@ -208,7 +217,7 @@ $shared = fpspot_is_shared();
 <div id="splash" class="splash" hidden role="dialog" aria-modal="true"
      aria-labelledby="splash-title">
   <div class="splash-card">
-    <div class="splash-pig" aria-hidden="true">&#128055;</div>
+    <img class="splash-logo" src="assets/flying-pigs-logo.svg" alt="Flying Pigs International QRP Club">
     <h2 id="splash-title">Flying Pigs Spotting Page</h2>
     <p class="splash-tag">Who's on the air right now, piggie-style.</p>
     <h3>&#128055; Piggies in the Sty</h3>
@@ -220,9 +229,11 @@ $shared = fpspot_is_shared();
     <strong>W8PIG</strong> spotting you, so it shows up on DXWatch and
     the other cluster sites.</p>
     <h3>&#127795; Piggies in the Wild</h3>
-    <p>This table works the other way: it watches the DX cluster and the
-    RBN skimmers for Flying Pigs already on the air, whether or not they
-    spotted themselves here - with who heard them, and how long ago.</p>
+    <p>This table works the other way: it watches the DX cluster, the
+    RBN skimmers, and PSK Reporter (for FT8/FT4 piggies) for Flying
+    Pigs already on the air, whether or not they spotted themselves
+    here - with who heard them, and how long ago. Band and mode
+    chips filter both tables.</p>
     <p class="splash-fine">QRP power, honest frequencies, and one cluster
     spot per <?php echo (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN; ?> minutes
     keep everybody happy. You can reopen this any time with the
@@ -232,6 +243,7 @@ $shared = fpspot_is_shared();
 </div>
 
 <script>var FPSPOT_POLL_SECONDS = <?php echo (int)FPSPOT_POLL_SECONDS; ?>;</script>
+<script src="assets/mode-filter.js"></script>
 <script src="assets/spot.js"></script>
 </body>
 </html>

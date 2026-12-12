@@ -5,6 +5,7 @@
 # disabled here (fixture-tested in run-tests.php); cluster
 # relay left disabled (mock-tested in run-tests.php).
 set -u
+PHP_BIN="${PHP_BIN:-php}"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 TMP="$(mktemp -d /tmp/fpspot-http.XXXXXX)"
 PORT=18099
@@ -20,8 +21,8 @@ define('FPSPOT_EXTERNAL_ENABLED', false);
 EOF
 printf 'fpn,callsign,firstname,state,is_sk,is_admin\n4286,AC9HP,Wayne,IN,0,1\n' \
   > "$TMP/spot/members.csv"
-php "$TMP/spot/install.php" >/dev/null
-php -S 127.0.0.1:$PORT -t "$TMP/spot" >/dev/null 2>&1 &
+"$PHP_BIN" "$TMP/spot/install.php" >/dev/null
+"$PHP_BIN" -S 127.0.0.1:$PORT -t "$TMP/spot" >/dev/null 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null; rm -rf "$TMP"' EXIT
 sleep 1
@@ -32,6 +33,9 @@ curl -s -c "$JAR" "http://127.0.0.1:$PORT/index.php" > "$TMP/page.html"
 grep -q 'Piggies in the Sty' "$TMP/page.html"; check "page shows Sty table" $((1-$?))
 grep -q 'Piggies in the Wild' "$TMP/page.html"; check "page shows Wild table" $((1-$?))
 grep -q 'HamQTH' "$TMP/page.html"; check "HamQTH credit present" $((1-$?))
+grep -q 'PSKReporter' "$TMP/page.html"; check "PSK Reporter credit present" $((1-$?))
+grep -q 'id="mode-chips"' "$TMP/page.html"; check "mode filter chips present" $((1-$?))
+grep -q 'FT8 / Digi' "$TMP/page.html"; check "FT8/Digi chip present" $((1-$?))
 grep -q 'id="splash"' "$TMP/page.html"; check "splash screen present" $((1-$?))
 grep -q 'Got it - show me the piggies' "$TMP/page.html"; check "splash dismiss button" $((1-$?))
 grep -q 'id="splash-open"' "$TMP/page.html"; check "About button reopens splash" $((1-$?))
@@ -76,6 +80,7 @@ grep -q '"wild_count":0' "$TMP/api.json"; check "api wild_count 0" $((1-$?))
 # Admin page (AC9HP is_admin in seed)
 curl -s -b "$JAR" "http://127.0.0.1:$PORT/admin.php" > "$TMP/admin.html"
 grep -q 'Cluster relay log' "$TMP/admin.html"; check "admin page loads" $((1-$?))
+grep -q 'PSK Reporter FT8/FT4 sweep' "$TMP/admin.html"; check "admin shows PSK feed status" $((1-$?))
 
 # QRT
 TOKEN=$(csrf "$TMP/spot.html")

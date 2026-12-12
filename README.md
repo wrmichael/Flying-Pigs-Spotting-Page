@@ -20,11 +20,17 @@ build step. Installs as `fpqrp.org/spot/`.
     frequency, band, mode, power, comment, spotted time (UTC), and
     minutes remaining.
   - **Piggies in the Wild** — Flying Pigs spotted *elsewhere* in the
-    last 30 minutes (configurable): DX cluster spots and RBN skimmer
-    reports matched against the club roster, with Cluster/RBN badges,
-    spotter or best skimmer + SNR, and age. A member can appear in
-    both tables — self-spotted *and* heard by the skimmers.
-  Band filter chips filter both; the lists poll every 30 seconds.
+    last 30 minutes (configurable): DX cluster spots, RBN skimmer
+    reports, and FT8/FT4 reception reports (PSK Reporter) matched
+    against the club roster, with Cluster/RBN/PSK badges, spotter
+    or best skimmer + SNR (PSK: "heard by N, best -7 dB"), and age.
+    A member can appear in both tables — self-spotted *and* heard
+    by the skimmers.
+  Band and mode filter chips (All / CW / SSB / FT8-Digi) filter
+  both tables and are remembered in localStorage; the lists poll
+  every 30 seconds. Compact header with the club logo
+  (`assets/flying-pigs-logo.svg`, also the favicon; larger on the
+  splash) — real estate belongs to the tables.
 - **Login to spot.** Same account as awards/chat (shared `FPSESSION`
   cookie + shared `was.sqlite`). Javelina (non-member) chat accounts
   can spot too, shown with a Javelina badge and no FP number.
@@ -67,6 +73,48 @@ from hosting cron every minute:
 `FPSPOT_EXTERNAL_WINDOW_MIN` (display window, default 30).
 Cluster + RBN rows for the same member within ~1 kHz merge into one
 Wild row with both badges.
+
+### PSK Reporter (FT8/FT4 piggies)
+
+FT8/FT4 piggies rarely get cluster-spotted and the HamQTH RBN feed
+is CW/RTTY/PSK, so the Wild table also sweeps **PSK Reporter**
+reception reports. Their retrieval API is built around one
+callsign at a time, so instead of querying a 5,000+ roster the
+sweep queries by frequency range + mode across the FT8/FT4
+watering holes (80/40/30/20/17/15/12/10 m, dial + ~3 kHz passband,
+`flowStartSeconds=-1800`, `rronly=1`, `noactive=1`) and filters
+senders against the living roster server-side, exactly like
+HamQTH. Reports aggregate to one row per member+band+mode:
+distinct receiver count, best SNR and who reported it, latest
+time/frequency. Digital rows merge across the ~3 kHz watering
+hole (a PSK report's frequency includes the audio offset), and a
+specific mode (FT8) beats a generic cluster mode (FT8/FT4).
+
+- **Cadence:** PSK Reporter asks users to retrieve no more often
+  than once every five minutes. That 5-minute floor is enforced
+  in code regardless of `FPSPOT_PSK_REFRESH_SECONDS`, and applies
+  to the cron poller too. The sweep is also bounded
+  (`FPSPOT_PSK_MAX_QUERIES`, `FPSPOT_PSK_TIME_BUDGET_SECONDS`)
+  with rotating segment order, so a slow feed can't hang the
+  page and every segment still gets covered over successive
+  sweeps. Failures serve stale rows and record the error.
+- **Ships enabled** (`FPSPOT_PSK_ENABLED`), like the HamQTH
+  sources: it is a read-only GET, fail-soft, and `admin.php`
+  shows the last sweep status ("ok: N piggies from M segments"
+  or the error). Set `FPSPOT_PSK_ENABLED` to `false` in
+  `config.local.php` as the kill switch if the live feed ever
+  misbehaves. Optionally set `FPSPOT_PSK_APPCONTACT` (in
+  `config.local.php` only — never commit an address) so PSK
+  Reporter can reach the club if our queries ever cause trouble.
+- **First-install check:** the live PSK Reporter response shape
+  could not be smoke-tested from the build sandbox (no outbound
+  network), so after installing, confirm PSK-badged FT8 rows
+  appear in the Wild table when piggies are on FT8, and check
+  the feed status on `admin.php`. Parsing is defensive
+  (quoted/unquoted attributes, missing optional fields).
+- A targeted per-callsign PSK check ("is this needed piggie on
+  FT8 right now?") is a possible future addition; the sweep
+  covers the common case without per-member queries.
 
 ## Cluster relay
 
@@ -190,8 +238,14 @@ node** (`tests/mock-cluster.php`) — it never connects to a real node.
 Covers band derivation/validation, durations, expiry filtering, QSY
 update, QRT, Javelina spots, comment/telnet-injection sanitisation,
 cluster command formatting, relay success / rate-limit / refused /
-hanging-node paths, CSRF, and the standalone login gate (including
-Silent Key refusal).
+hanging-node paths, CSRF, the standalone login gate (including
+Silent Key refusal), HamQTH cluster/RBN parsing + merge, and the
+PSK Reporter sweep (fixture XML parse, roster/SK filtering,
+receiver-count/best-SNR aggregation, 5-minute floor,
+stale-on-failure, PSK+cluster digital merge). Mode-chip
+classification is unit-tested under node:
+`node tests/filter-test.js`. HTTP end-to-end:
+`PHP_BIN=php bash tests/http-test.sh`.
 
 ## Files
 
@@ -202,11 +256,11 @@ admin.php        admin spots + relay log
 config.php       configuration (config.local.php overrides, unshipped)
 db.php           database, session/SSO, spot logic
 cluster.php      DX cluster telnet relay (outbound)
-external.php     HamQTH cluster/RBN inbound spots (Wild table)
+external.php     HamQTH cluster/RBN + PSK Reporter inbound (Wild)
 poll.php         optional cron poller for inbound accumulation
 install.php      one-time setup - DELETE after running
-assets/          spot.css, spot.js
-tests/           run-tests.php, mock-cluster.php
+assets/          spot.css, spot.js, mode-filter.js, flying-pigs-logo.svg
+tests/           run-tests.php, http-test.sh, filter-test.js, mock-cluster.php
 ```
 
 73, and see you on the list — W8PIG

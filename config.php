@@ -91,3 +91,29 @@ fpspot_def('FPSPOT_EXTERNAL_REFRESH_SECONDS', 60);
 fpspot_def('FPSPOT_EXTERNAL_WINDOW_MIN', 30);
 fpspot_def('FPSPOT_HAMQTH_SPOTS_URL', 'https://www.hamqth.com/api/v2/spots?limit=200');
 fpspot_def('FPSPOT_HAMQTH_RBN_URL', 'https://www.hamqth.com/api/v2/rbn?maxAge=1800');
+
+// --- PSK Reporter inbound ("Wild", digital piggies) ----------
+// FT8/FT4 piggies rarely get cluster-spotted and the HamQTH RBN
+// feed is CW/RTTY/PSK, so the Wild table also sweeps PSK
+// Reporter reception reports across the FT8/FT4 watering holes
+// (frange+mode queries, roster-filtered server-side like
+// HamQTH). Ships ENABLED like the HamQTH sources - it is a
+// read-only GET, fail-soft (stale cache / empty PSK rows, page
+// unaffected), and the admin page shows its last status - with
+// FPSPOT_PSK_ENABLED as the kill switch if the live feed ever
+// misbehaves. PSK Reporter asks users to retrieve no more
+// often than once every five minutes; that floor is enforced
+// in code no matter what the refresh setting says. The sweep
+// is also time-budgeted so a slow feed can't hang the page;
+// segment queries rotate across refreshes if the budget or
+// per-refresh cap cuts a sweep short. See README.
+// Optional contact email PSK Reporter can use if our queries
+// ever cause them trouble (their appcontact parameter). Set it
+// in config.local.php ONLY - never ship an address in the repo.
+fpspot_def('FPSPOT_PSK_ENABLED', true);
+fpspot_def('FPSPOT_PSK_REFRESH_SECONDS', 300); // floor 300 enforced
+fpspot_def('FPSPOT_PSK_APPCONTACT', '');
+fpspot_def('FPSPOT_PSK_RPTLIMIT', 500);
+fpspot_def('FPSPOT_PSK_MAX_QUERIES', 16);      // segment queries / refresh
+fpspot_def('FPSPOT_PSK_TIME_BUDGET_SECONDS', 8);
+fpspot_def('FPSPOT_PSK_QUERY_URL', 'https://retrieve.pskreporter.info/query');

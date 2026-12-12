@@ -117,3 +117,14 @@ a { color:var(--accent); }
   h1 { font-size:1.35rem; }
   .splash-card { padding:20px 18px 18px; }
 }
+.badge.src-psk { background:#f3e2f7; border-color:#d3b3e0; }
+
+/* Club logo (Tess's farm-pig graphic, optimized SVG) */
+.banner-logo{height:42px;width:auto;border-radius:8px;flex:none}
+.splash-logo{display:block;width:min(240px,70vw);height:auto;margin:0 auto 10px;border-radius:10px}
+@media(max-width:560px){.banner-logo{height:36px}}
+
+/* Compact header: real estate belongs to the spot tables. */
+.banner{padding:8px 4px 2px;gap:10px}
+.banner h1{font-size:1.25rem;margin:0}
+.banner .tagline{font-size:.88rem;margin:0}

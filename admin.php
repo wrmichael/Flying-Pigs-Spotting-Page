@@ -1,5 +1,7 @@
 <?php
-// Admin: active/recent spots, remove a spot, cluster relay log.
+// Admin: active/recent spots, remove a spot, cluster relay log,
+// inbound feed status (HamQTH + PSK Reporter).
+require_once __DIR__ . '/external.php';
 require_once __DIR__ . '/cluster.php';
 fpspot_session_start();
 $pdo = fpspot_db();
@@ -43,6 +45,30 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
 </div></header>
 <?php if ($notice !== ''): ?><p class="notice"><?php echo fpspot_h($notice); ?></p><?php endif; ?>
 <p><a href="index.php">&larr; Spotting page</a></p>
+
+<section class="panel">
+  <h2>Inbound feeds (Piggies in the Wild)</h2>
+  <?php $psk = fpspot_psk_status($pdo);
+        $extLast = fpspot_meta_get($pdo, 'external_last_fetch');
+        $extErr = fpspot_meta_get($pdo, 'external_last_error'); ?>
+  <div class="spot-row">HamQTH cluster/RBN:
+    <?php echo FPSPOT_EXTERNAL_ENABLED ? 'enabled' : 'disabled'; ?>
+    &middot; last fetch <?php echo $extLast
+        ? fpspot_h(gmdate('m-d H:i', (int)$extLast)) . ' UTC' : 'never'; ?>
+    <?php if ($extErr) echo '&middot; last error '
+        . fpspot_h(gmdate('m-d H:i', (int)$extErr)) . ' UTC'; ?></div>
+  <div class="spot-row">PSK Reporter FT8/FT4 sweep:
+    <?php echo $psk['enabled'] ? 'enabled' : 'disabled (FPSPOT_PSK_ENABLED)'; ?>
+    &middot; last sweep <?php echo $psk['last_fetch']
+        ? fpspot_h(gmdate('m-d H:i', $psk['last_fetch'])) . ' UTC' : 'never'; ?>
+    <?php if ($psk['status']) echo '&middot; ' . fpspot_h($psk['status']); ?>
+    <?php if ($psk['last_error']) echo '&middot; last error '
+        . fpspot_h(gmdate('m-d H:i', $psk['last_error'])) . ' UTC'; ?></div>
+  <p class="fineprint">PSK Reporter is swept at most every 5 minutes
+  (their guidance, enforced in code). If PSK rows never appear in the
+  Wild table, check this status first; the kill switch is
+  <code>FPSPOT_PSK_ENABLED</code> in config.local.php.</p>
+</section>
 
 <section class="panel">
   <h2>Active spots (<?php echo count($active); ?>)</h2>

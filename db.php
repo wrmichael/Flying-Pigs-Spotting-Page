@@ -104,6 +104,17 @@ function fpspot_create_schema(PDO $pdo) {
     )");
     $pdo->exec("CREATE INDEX IF NOT EXISTS idx_external_last_seen
         ON external_spots(last_seen)");
+    // PSK Reporter rows aggregate many reception reports:
+    // rx_count = distinct receivers who heard the piggie.
+    // Added after first release - migrate in place.
+    $cols = array();
+    foreach ($pdo->query("PRAGMA table_info(external_spots)") as $c) {
+        $cols[] = $c['name'];
+    }
+    if (!in_array('rx_count', $cols, true)) {
+        $pdo->exec("ALTER TABLE external_spots
+            ADD COLUMN rx_count INTEGER NOT NULL DEFAULT 0");
+    }
     $pdo->exec("CREATE TABLE IF NOT EXISTS spot_meta (
         key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT ''
     )");
@@ -137,6 +148,19 @@ function fpspot_band_for_freq($khz) {
 }
 function fpspot_modes() {
     return array('CW', 'SSB', 'FT8', 'FT4', 'RTTY', 'PSK', 'SSTV', 'FM', 'OTHER');
+}
+// Filter-chip class for a mode: 'CW' | 'SSB' (all voice) |
+// 'DIGI' (FT8/FT4/PSK/RTTY/...) | '' (unknown, All only).
+// Mirrors assets/mode-filter.js - keep in sync.
+function fpspot_mode_class($mode) {
+    $m = strtoupper(trim((string)$mode));
+    if ($m === 'CW') return 'CW';
+    if (in_array($m, array('SSB','USB','LSB','AM','FM'), true)) return 'SSB';
+    if (in_array($m, array('FT8','FT4','FT2','PSK','PSK31','PSK63',
+        'PSK125','RTTY','DIGI','DIGITAL','DATA','JS8','JT65','JT9',
+        'MSK144','SSTV','OLIVIA','CONTESTIA','MFSK','FT8/FT4'), true)
+        || strpos($m, 'PSK') === 0) return 'DIGI';
+    return '';
 }
 function fpspot_normalise_callsign($call) {
     $call = strtoupper(trim((string)$call));

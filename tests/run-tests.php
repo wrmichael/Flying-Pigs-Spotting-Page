@@ -241,5 +241,98 @@ check('stale cache still served', count(fpspot_wild_spots($pdo, '', $now + 120))
 $pollSrc = file_get_contents(dirname(__DIR__) . '/poll.php');
 check('poll.php CLI guard present', strpos($pollSrc, "PHP_SAPI !== 'cli'") !== false);
 
+// --- PSK Reporter sweep, fixture XML only (no network) ---
+check('mode class CW/SSB/DIGI/unknown',
+    fpspot_mode_class('CW') === 'CW' && fpspot_mode_class('USB') === 'SSB'
+    && fpspot_mode_class('FT8') === 'DIGI' && fpspot_mode_class('PSK31') === 'DIGI'
+    && fpspot_mode_class('RTTY') === 'DIGI' && fpspot_mode_class('') === '');
+$pskXml = '<?xml version="1.0" encoding="UTF-8"?>'
+  . '<receptionReports>'
+  . '<receptionReport receiverCallsign="K1ABC" receiverLocator="FN42" senderCallsign="AC9HP" frequency="14075123" flowStartSeconds="' . ($now - 120) . '" mode="FT8" sNR="-12"/>'
+  . '<receptionReport receiverCallsign="W3LPL" senderCallsign="AC9HP" frequency=14075987 flowStartSeconds=' . ($now - 60) . ' mode="FT8" sNR="-5"/>'
+  . '<receptionReport receiverCallsign="K1ABC" senderCallsign="AC9HP" frequency="14075200" flowStartSeconds="' . ($now - 300) . '" mode="FT8" sNR="-18"/>'
+  . '<receptionReport receiverCallsign="K1ABC" senderCallsign="W1AW" frequency="14075300" flowStartSeconds="' . ($now - 60) . '" mode="FT8" sNR="-1"/>'
+  . '<receptionReport receiverCallsign="N0XYZ" senderCallsign="W9SK" frequency="14075400" flowStartSeconds="' . ($now - 60) . '" mode="FT8" sNR="-2"/>'
+  . '<receptionReport receiverCallsign="DL1ABC" senderCallsign="W8PIG/P" frequency="7076123" flowStartSeconds="' . ($now - 90) . '" mode="FT8" sNR="-9"/>'
+  . '<receptionReport receiverCallsign="K1ABC" senderCallsign="AC9HP" frequency="9999999" flowStartSeconds="' . ($now - 60) . '" mode="FT8" sNR="-3"/>'
+  . '</receptionReports>';
+$reports = fpspot_parse_psk_reports($pskXml);
+check('psk xml parse count (quoted+unquoted attrs)', count($reports) === 7);
+check('psk xml fields', $reports[0]['sender'] === 'AC9HP'
+    && abs($reports[0]['freq_khz'] - 14075.123) < 0.001
+    && $reports[0]['snr'] === -12 && $reports[0]['mode'] === 'FT8');
+check('psk garbage xml parses empty',
+    fpspot_parse_psk_reports('<html>nope</html>') === array()
+    && fpspot_parse_psk_reports('') === array());
+$agg = fpspot_psk_aggregate($reports, $roster, $now);
+check('psk aggregate: FP only, SK + out-of-band dropped', count($agg) === 2);
+$acPsk = null; $pigPsk = null;
+foreach ($agg as $g) {
+    if ($g['callsign'] === 'AC9HP') $acPsk = $g;
+    if ($g['callsign'] === 'W8PIG') $pigPsk = $g;
+}
+check('psk aggregate rx count distinct', $acPsk && $acPsk['rx_count'] === 2);
+check('psk aggregate best snr + receiver', $acPsk && $acPsk['snr'] === -5
+    && $acPsk['spotter'] === 'W3LPL');
+check('psk aggregate latest time/freq', $acPsk
+    && $acPsk['spotted_at'] === $now - 60
+    && abs($acPsk['freq_khz'] - 14075.987) < 0.001);
+check('psk portable club call matched', $pigPsk && $pigPsk['band'] === '40M');
+$url = fpspot_psk_query_url(array('20M', 'FT8', 14074));
+check('psk query url frange/mode/params',
+    strpos($url, 'mode=FT8') !== false
+    && strpos($url, 'frange=14073500-14077500') !== false
+    && strpos($url, 'flowStartSeconds=-1800') !== false
+    && strpos($url, 'rronly=1') !== false
+    && strpos($url, 'appcontact') === false); // blank default: no email shipped
+check('psk segments cover 8 bands x FT8/FT4',
+    count(fpspot_psk_segments()) === 16);
+
+// Sweep refresh with fixture fetcher: stores, floor, stale.
+$pskCalls = 0;
+$pskFetcher = function ($u) use (&$pskCalls, $pskXml) {
+    $pskCalls++;
+    return strpos($u, 'mode=FT8') !== false ? $pskXml : '<receptionReports/>';
+};
+list($pskOk, $pskLast, $pskStatus) = fpspot_psk_refresh($pdo, $now + 600, false, $pskFetcher);
+check('psk sweep ran', $pskOk === true && $pskCalls === 16);
+check('psk status recorded', strpos($pskStatus, 'ok:') === 0
+    && fpspot_psk_status($pdo)['status'] === $pskStatus);
+$wildPsk = fpspot_wild_spots($pdo, '20M', $now + 600);
+$acWild = null;
+foreach ($wildPsk as $w) if ($w['callsign'] === 'AC9HP') $acWild = $w;
+check('psk row in wild with badge data', $acWild
+    && in_array('psk', $acWild['sources'], true)
+    && $acWild['mode'] === 'FT8' && $acWild['psk_rx'] === 2
+    && $acWild['psk_snr'] === -5 && $acWild['psk_heard_by'] === 'W3LPL');
+// 5-minute floor: immediate re-sweep refused even when forced
+// (cron), fetcher untouched.
+$pskCalls = 0;
+list($pskOk2, , $pskStatus2) = fpspot_psk_refresh($pdo, $now + 660, true, $pskFetcher);
+check('psk 5-min floor enforced', $pskOk2 === false
+    && $pskStatus2 === 'fresh' && $pskCalls === 0);
+// After the floor, a dead feed keeps stale rows + records error.
+list($pskOk3, , $pskStatus3) = fpspot_psk_refresh($pdo, $now + 960, false, $dead);
+check('psk failure reported', $pskOk3 === false
+    && strpos($pskStatus3, 'error:') === 0);
+check('psk stale rows still served',
+    count(fpspot_wild_spots($pdo, '20M', $now + 960)) >= 1);
+check('psk error time in status', fpspot_psk_status($pdo)['last_error'] === $now + 960);
+// Digi merge: cluster DIGI spot + PSK FT8 same piggie/band,
+// 2.5 kHz apart (watering hole) merge, specific mode wins.
+fpspot_external_store($pdo, array(array(
+    'callsign' => 'AC9HP', 'fpn' => 4286, 'name' => 'Wayne', 'state' => 'IN',
+    'source' => 'cluster', 'freq_khz' => 14073.5, 'band' => '20M',
+    'mode' => 'FT8/FT4', 'spotter' => 'K1ABC', 'snr' => null,
+    'comment' => 'digi', 'spotted_at' => $now + 900)), $now + 900);
+$wildMerge = fpspot_wild_spots($pdo, '20M', $now + 960);
+$acMerge = null; $acCount = 0;
+foreach ($wildMerge as $w) if ($w['callsign'] === 'AC9HP') { $acMerge = $w; $acCount++; }
+check('psk+cluster digi merge one row', $acCount === 1 && $acMerge
+    && in_array('psk', $acMerge['sources'], true)
+    && in_array('cluster', $acMerge['sources'], true));
+check('specific FT8 mode beats FT8/FT4', $acMerge && $acMerge['mode'] === 'FT8');
+
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail ? 1 : 0);

@@ -12,6 +12,10 @@ if (PHP_SAPI !== 'cli') {
 require_once __DIR__ . '/external.php';
 $pdo = fpspot_db();
 list($refreshed, $last) = fpspot_external_refresh($pdo, time(), true);
+// PSK Reporter sweep: its 5-minute floor applies even to cron,
+// so a per-minute cron still only sweeps every 5 minutes.
+list($pskRefreshed, $pskLast, $pskStatus) = fpspot_psk_refresh($pdo, time(), true);
 $wild = fpspot_wild_spots($pdo);
 echo gmdate('Y-m-d H:i:s') . ' UTC refreshed=' . ($refreshed ? 'yes' : 'no')
+   . ' psk=' . ($pskRefreshed ? 'yes' : 'no') . ' (' . $pskStatus . ')'
    . ' wild=' . count($wild) . "\n";
