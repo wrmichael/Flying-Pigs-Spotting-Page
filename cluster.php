@@ -610,39 +610,88 @@ function fpspot_dxsummit_http($method, $url, $body, $headers, $timeout) {
             : 'HTTPS request failed (no detail from PHP)');
     return array($code, $resp, '');
 }
-function fpspot_dxsummit_headers() {
+function fpspot_dxsummit_headers($contentType = 'application/json') {
+    // Browser-like headers (their own page sends Referer/Origin;
+    // a bare script POST may be refused) + identifying UA.
     return array(
-        'Content-Type: application/json',
-        'Accept: application/json',
+        'Content-Type: ' . $contentType,
+        'Accept: application/json, text/plain, */*',
+        'Referer: https://www.dxsummit.fi/',
+        'Origin: https://www.dxsummit.fi',
         'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club spotting page; https://fpqrp.org/spot/)',
     );
+}
+// One POST attempt. Returns [code, body, error, statusField].
+function fpspot_dxsummit_attempt($http, $payload, $formEncoded) {
+    list($code, $resp, $err) = call_user_func($http, 'POST',
+        fpspot_dxsummit_url(),
+        $formEncoded ? http_build_query($payload)
+                     : json_encode($payload),
+        fpspot_dxsummit_headers($formEncoded
+            ? 'application/x-www-form-urlencoded'
+            : 'application/json'), 8);
+    $data = json_decode((string)$resp, true);
+    $status = is_array($data) && isset($data['status'])
+        ? (string)$data['status'] : '';
+    return array((int)$code, (string)$resp, (string)$err, $status);
+}
+// Short quoted summary of one attempt for the relay log:
+// HTTP code + sanitised/truncated body or transport error.
+function fpspot_dxsummit_attempt_summary($label, $att) {
+    list($code, $resp, $err, $status) = $att;
+    $what = $err !== '' ? $err
+        : ($resp !== '' ? $resp : '(empty body)');
+    return $label . ' HTTP ' . ($code > 0 ? $code : '?') . ': '
+        . fpspot_cluster_quote($what, 140);
 }
 // Submit one spot. Returns [status, detail]:
 // sent|rejected|failed. Never throws.
 function fpspot_dxsummit_submit($spot, $deCall, $http = null) {
     if ($http === null) $http = 'fpspot_dxsummit_http';
     $payload = fpspot_dxsummit_payload($spot, $deCall);
-    list($code, $resp, $err) = call_user_func($http, 'POST',
-        fpspot_dxsummit_url(), json_encode($payload),
-        fpspot_dxsummit_headers(), 8);
-    if ($err !== '' || $code === 0)
-        return array('failed', 'DX Summit HTTPS POST failed: '
-            . fpspot_sanitise_comment($err !== '' ? $err
-                : 'no HTTP response', 180) . '; spot not sent.');
-    $data = json_decode((string)$resp, true);
-    $status = is_array($data) && isset($data['status'])
-        ? (string)$data['status'] : '';
+    $att = fpspot_dxsummit_attempt($http, $payload, false);
+    list($code, $resp, $err, $status) = $att;
     if ($code >= 200 && $code < 300 && $status === 'ok')
         return array('sent', 'Sent via DX Summit (dxsummit.fi) as '
             . $payload['de_call']
             . ' (web spot; propagates to the cluster network).');
+    // A 4xx (or PHP's opaque "HTTP request failed!" on a
+    // non-2xx) may mean the endpoint wants form encoding
+    // rather than JSON - retry once form-encoded. Live
+    // 2026-12-13: JSON POST died exactly that way while the
+    // GET reachability check passed.
+    $retryable = ($code >= 400 && $code < 500)
+        || ($err !== '' && stripos($err, 'HTTP request failed') !== false);
+    if ($retryable) {
+        $att2 = fpspot_dxsummit_attempt($http, $payload, true);
+        list($code2, $resp2, $err2, $status2) = $att2;
+        if ($code2 >= 200 && $code2 < 300 && $status2 === 'ok')
+            return array('sent', 'Sent via DX Summit (dxsummit.fi) as '
+                . $payload['de_call'] . ' (form-encoded retry after '
+                . fpspot_dxsummit_attempt_summary('JSON', $att)
+                . '; web spot; propagates to the cluster network).');
+        if ($status2 !== '' && $status2 !== 'ok')
+            return array('rejected', 'DX Summit rejected the spot as '
+                . $payload['de_call'] . ' (form-encoded retry): '
+                . fpspot_cluster_quote($status2, 160) . ' ['
+                . fpspot_dxsummit_attempt_summary('JSON', $att) . ']');
+        return array('failed', 'DX Summit POST failed both encodings: '
+            . fpspot_dxsummit_attempt_summary('JSON', $att) . '; '
+            . fpspot_dxsummit_attempt_summary('form', $att2)
+            . '; spot not sent.');
+    }
+    if ($err !== '' || $code === 0)
+        return array('failed', 'DX Summit HTTPS POST failed: '
+            . fpspot_dxsummit_attempt_summary('JSON', $att)
+            . '; spot not sent.');
     if ($status !== '' && $status !== 'ok')
         return array('rejected', 'DX Summit rejected the spot as '
             . $payload['de_call'] . ': '
-            . fpspot_cluster_quote($status, 160));
-    return array('failed', 'DX Summit answered HTTP ' . $code
-        . ' with no recognisable status: '
-        . fpspot_cluster_quote($resp, 160) . '; spot not sent.');
+            . fpspot_cluster_quote($status, 160)
+            . ' (HTTP ' . $code . ')');
+    return array('failed', 'DX Summit answered '
+        . fpspot_dxsummit_attempt_summary('JSON', $att)
+        . ' with no recognisable status; spot not sent.');
 }
 // Test-mode / Test-connection check: payload is validated and
 // the endpoint's reachability probed with a GET only - NO spot

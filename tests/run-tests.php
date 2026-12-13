@@ -357,6 +357,40 @@ list($statusDx4) = fpspot_cluster_relay($pdo, $dxDownSpot, $now + 18300, $dxDown
 check('dxsummit timeout = failed, error logged', $statusDx4 === 'failed'
     && strpos(fpspot_get_spot($pdo, $dxDownSpot['id'])['relay_detail'],
         'timed out') !== false);
+// JSON 403 -> form-encoded retry succeeds = sent, noted in log.
+$dxCalls = array();
+$dx403thenOk = function ($m, $u, $b, $h, $t) use (&$dxCalls) {
+    $dxCalls[] = array($b, implode(' ', $h));
+    return count($dxCalls) === 1
+        ? array(403, '<html>Forbidden</html>', '')
+        : array(200, '{"status":"ok"}', '');
+};
+$dxRetrySpot = relay_spot($pdo, $wayne, $now + 18350);
+list($statusDxR) = fpspot_cluster_relay($pdo, $dxRetrySpot, $now + 18350, $dx403thenOk);
+check('dxsummit 403 JSON then form ok = sent noting form retry',
+    $statusDxR === 'sent' && count($dxCalls) === 2
+    && strpos($dxCalls[1][0], 'de_call=AC9HP') !== false
+    && strpos($dxCalls[1][1], 'application/x-www-form-urlencoded') !== false
+    && strpos($dxCalls[0][1], 'Referer: https://www.dxsummit.fi/') !== false
+    && strpos(fpspot_get_spot($pdo, $dxRetrySpot['id'])['relay_detail'],
+        'form-encoded retry') !== false
+    && strpos(fpspot_get_spot($pdo, $dxRetrySpot['id'])['relay_detail'],
+        '403') !== false);
+// Both encodings fail = failed quoting both statuses/bodies.
+$dxBothBad = function ($m, $u, $b, $h, $t) {
+    return strpos(implode(' ', $h), 'form-urlencoded') !== false
+        ? array(400, 'bad form', '')
+        : array(403, 'no json here', '');
+};
+$dxBadSpot = relay_spot($pdo, $wayne, $now + 18360);
+list($statusDxB) = fpspot_cluster_relay($pdo, $dxBadSpot, $now + 18360, $dxBothBad);
+$dxBadDetail = fpspot_get_spot($pdo, $dxBadSpot['id'])['relay_detail'];
+check('dxsummit both encodings fail = failed quoting both',
+    $statusDxB === 'failed'
+    && strpos($dxBadDetail, 'JSON HTTP 403') !== false
+    && strpos($dxBadDetail, 'no json here') !== false
+    && strpos($dxBadDetail, 'form HTTP 400') !== false
+    && strpos($dxBadDetail, 'bad form') !== false);
 // Test mode: GET reachability only, never a POST.
 list($stSave) = fpspot_cluster_save_settings($pdo, $wayne, array(
     'enabled'=>1,'test_mode'=>1,'transport'=>'dxsummit','host'=>'','port'=>'7300',
