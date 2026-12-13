@@ -705,6 +705,55 @@ check('spothole 422 mock: trimmed key header, diag logged, no secrets',
     && strpos($detail422, '"password":"[redacted]"') !== false
     && strpos($detail422, 'key-422') === false
     && strpos($detail422, 'pw-422') === false);
+// 201 body decides (2026-12-13 live): "OK" = sent upstream,
+// "Warning - ... saved to Spothole only" = upstream failed.
+$shCfgResp = array('spothole_api_key'=>'key-resp',
+    'spothole_home_node'=>'spothole.app:7300',
+    'spothole_cluster_call'=>'W8PIG',
+    'spothole_cluster_password'=>'pw-resp');
+$shSpotResp = array('callsign'=>'AC9HP','freq_khz'=>7030.1,
+    'fpn'=>-4286,'mode'=>'CW','power_w'=>5,'state'=>'IN',
+    'comment'=>'IN TEST');
+$sh201Ok = function ($m, $u, $b, $h, $t) {
+    return array(201, '"OK"', '');
+};
+list($st201Ok, $detail201Ok) = fpspot_spothole_submit(
+    $shSpotResp, 'W8PIG', $shCfgResp, $now, $sh201Ok);
+check('spothole 201 "OK" (JSON string) = sent, response logged',
+    $st201Ok === 'sent'
+    && strpos($detail201Ok, 'Sent via Spothole as W8PIG') !== false
+    && strpos($detail201Ok, '[response: ""OK""]') !== false
+    && strpos($detail201Ok, 'key-resp') === false
+    && strpos($detail201Ok, 'pw-resp') === false);
+$sh201Warn = function ($m, $u, $b, $h, $t) {
+    return array(201, '"Warning - Cluster: login failed. '
+        . 'The spot was saved to Spothole only."', '');
+};
+list($st201Warn, $detail201Warn) = fpspot_spothole_submit(
+    $shSpotResp, 'W8PIG', $shCfgResp, $now, $sh201Warn);
+check('spothole 201 Warning saved-only = failed, warning+payload logged',
+    $st201Warn === 'failed'
+    && strpos($detail201Warn, 'Spothole upstream failed as W8PIG'
+        . ' (HTTP 201)') !== false
+    && strpos($detail201Warn, 'Warning - Cluster: login failed. '
+        . 'The spot was saved to Spothole only.') !== false
+    && strpos($detail201Warn, '[response: ""Warning - Cluster:') !== false
+    && strpos($detail201Warn, '[sent payload: {"spot":') !== false
+    && strpos($detail201Warn, '"password":"[redacted]"') !== false
+    && strpos($detail201Warn, 'spot not sent to the cluster') !== false
+    && strpos($detail201Warn, 'key-resp') === false
+    && strpos($detail201Warn, 'pw-resp') === false);
+$sh201Partial = function ($m, $u, $b, $h, $t) {
+    return array(201, '"Warning - Cluster: partial submission, '
+        . 'some providers failed."', '');
+};
+list($st201Partial, $detail201Partial) = fpspot_spothole_submit(
+    $shSpotResp, 'W8PIG', $shCfgResp, $now, $sh201Partial);
+check('spothole 201 Warning partial = failed, warning quoted',
+    $st201Partial === 'failed'
+    && strpos($detail201Partial, 'Warning - Cluster: partial'
+        . ' submission') !== false
+    && strpos($detail201Partial, 'spot not sent to the cluster') !== false);
 // json_encode failure: failed, mock never called (no empty POST).
 $shJsonCalls = 0;
 $shJsonMock = function ($m, $u, $b, $h, $t) use (&$shJsonCalls) {

@@ -1026,6 +1026,20 @@ function fpspot_spothole_payload_log($json, $cfg) {
         $safe = substr($safe, 0, 500) . '...[truncated]';
     return ' [sent payload: ' . $safe . ']';
 }
+// Spothole answers POST /spot with a JSON string body:
+// 201 "OK" = accepted AND upstream submission succeeded;
+// 201 "Warning - ... The spot was saved to Spothole only."
+// = upstream failed, spot kept on Spothole alone (add.py).
+// A bare 201 therefore does NOT mean the spot reached the
+// cluster - only the body text decides. Unwrap the JSON
+// string (tolerating a bare/unquoted body) for comparison.
+function fpspot_spothole_response_text($body) {
+    $body = trim((string)$body);
+    if ($body === '') return '';
+    $decoded = json_decode($body, true);
+    if (is_string($decoded)) return trim($decoded);
+    return trim($body, " \t\n\r\0\x0B\"'");
+}
 // Submit one spot. Returns [status, detail]:
 // sent|rejected|failed. Never throws, never logs secrets.
 function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
@@ -1050,19 +1064,41 @@ function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
     $code = (int)$code;
     $body = fpspot_spothole_redact((string)$resp, $cfg);
     $err = fpspot_spothole_redact((string)$err, $cfg);
-    if ($code === 201
-        || ($code >= 200 && $code < 300
-            && strcasecmp(trim($body), 'OK') === 0)) {
+    $respText = fpspot_spothole_response_text($body);
+    $respLog = ' [response: '
+        . fpspot_cluster_quote($body !== '' ? $body : '(empty body)', 200)
+        . ']';
+    // Only a 2xx whose body text is exactly "OK" counts as
+    // sent. A 201 "Warning - ..." means Spothole saved the
+    // spot locally but upstream Cluster submission failed,
+    // so the spot never reached the cluster network.
+    if ($code >= 200 && $code < 300
+            && strcasecmp($respText, 'OK') === 0) {
         if ($upstream)
             return array('sent', 'Sent via Spothole as ' . $de
                 . ' (+ upstream Cluster via '
                 . trim((string)$cfg['spothole_home_node']) . ').'
+                . $respLog
                 . fpspot_spothole_payload_log($json, $cfg));
         return array('sent', 'Sent via Spothole as ' . $de
             . '; sent to Spothole only, no upstream Cluster '
             . "(credentials missing/mismatch \xe2\x80\x94 member mode needs "
             . 'fixed spotter).'
+            . $respLog
             . fpspot_spothole_payload_log($json, $cfg));
+    }
+    if ($code >= 200 && $code < 300) {
+        // 201 Warning / any other 2xx body: saved on Spothole
+        // at best, NOT propagated. 'failed' (not 'rejected':
+        // Spothole accepted the spot itself, upstream failed),
+        // so the rate limit does not block a retry.
+        return array('failed', 'Spothole upstream failed as ' . $de
+            . ' (HTTP ' . $code . '): '
+            . fpspot_cluster_quote(
+                $respText !== '' ? $respText : '(empty body)', 300)
+            . $respLog
+            . fpspot_spothole_payload_log($json, $cfg)
+            . '; spot not sent to the cluster.');
     }
     if (in_array($code, array(401, 403, 422), true))
         return array('rejected', 'Spothole rejected the spot as ' . $de
