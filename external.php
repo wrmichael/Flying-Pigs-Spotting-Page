@@ -23,12 +23,14 @@ require_once __DIR__ . '/db.php';
 function fpspot_roster_set(PDO $pdo) {
     $set = array('W8PIG' => array('fpn' => 0, 'name' => 'Club station', 'state' => 'OH'));
     try {
+        // ABS order: roster sign varies; higher magnitude
+        // (newer holder of a reissued call) must win last.
         $rows = $pdo->query("SELECT fpn, callsign, firstname, state FROM members
-            WHERE is_sk = 0 ORDER BY fpn ASC")->fetchAll();
+            WHERE is_sk = 0 ORDER BY ABS(fpn) ASC")->fetchAll();
         foreach ($rows as $r) {
             $call = fpspot_normalise_callsign($r['callsign']);
             if ($call === '') continue;
-            $set[$call] = array('fpn' => (int)$r['fpn'],
+            $set[$call] = array('fpn' => fpspot_fpn($r['fpn']),
                 'name' => $r['firstname'], 'state' => $r['state']);
         }
     } catch (Exception $e) { /* no roster table: W8PIG only */ }
@@ -135,14 +137,15 @@ function fpspot_external_store(PDO $pdo, $rows, $now) {
          mode, spotter, snr, comment, spotted_at, last_seen, rx_count)
         VALUES (:k,:c,:f,:n,:s,:src,:fq,:b,:m,:sp,:snr,:cm,:t,:now,:rx)
         ON CONFLICT(dedupe_key) DO UPDATE SET
-          freq_khz=excluded.freq_khz, band=excluded.band, mode=excluded.mode,
+          fpn=excluded.fpn, freq_khz=excluded.freq_khz, band=excluded.band, mode=excluded.mode,
           spotter=excluded.spotter, snr=excluded.snr, comment=excluded.comment,
           spotted_at=excluded.spotted_at, last_seen=excluded.last_seen,
           rx_count=excluded.rx_count");
     foreach ($rows as $r) {
         $key = !empty($r['dedupe_key']) ? $r['dedupe_key']
             : $r['callsign'] . '|' . $r['source'] . '|' . (int)round($r['freq_khz']);
-        $stmt->execute(array(':k' => $key, ':c' => $r['callsign'], ':f' => $r['fpn'],
+        $stmt->execute(array(':k' => $key, ':c' => $r['callsign'],
+            ':f' => fpspot_fpn($r['fpn']),
             ':n' => $r['name'], ':s' => $r['state'], ':src' => $r['source'],
             ':fq' => $r['freq_khz'], ':b' => $r['band'], ':m' => $r['mode'],
             ':sp' => $r['spotter'], ':snr' => $r['snr'], ':cm' => $r['comment'],
@@ -473,7 +476,7 @@ function fpspot_wild_spots(PDO $pdo, $band = '', $now = null) {
         }
         $isPsk = $r['source'] === 'psk';
         $entry = array(
-            'callsign' => $r['callsign'], 'fpn' => (int)$r['fpn'],
+            'callsign' => $r['callsign'], 'fpn' => fpspot_fpn($r['fpn']),
             'name' => $r['name'], 'state' => $r['state'],
             'freq_khz' => (float)$r['freq_khz'], 'band' => $r['band'],
             'mode' => $r['mode'], 'sources' => array($r['source']),

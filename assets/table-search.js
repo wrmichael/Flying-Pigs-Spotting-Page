@@ -26,8 +26,10 @@
       s.mode, s.comment, s.spotter, s.skimmer, s.psk_heard_by,
       s.spotted_utc];
     if (s.fpn) {
-      bits.push(s.fpn, '-' + s.fpn, 'fp' + s.fpn, 'fp-' + s.fpn,
-        'fp ' + s.fpn);
+      // Displayed negative (-4286); match every sign variant.
+      var mag = Math.abs(s.fpn);
+      bits.push(mag, '-' + mag, 'fp' + mag, 'fp-' + mag,
+        'fp ' + mag, 'fp -' + mag);
     }
     if (s.is_javelina) bits.push('javelina');
     else if (!s.fpn) bits.push('club');

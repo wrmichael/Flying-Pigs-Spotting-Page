@@ -61,9 +61,10 @@ curl -s -b "$JAR" -d "csrf=deadbeef&action=login&callsign=AC9HP&fp=4286" \
 grep -q 'form expired' "$TMP/badcsrf.html"; check "CSRF enforced" $((1-$?))
 
 # Login (standalone callsign + FP#)
-curl -s -b "$JAR" -c "$JAR" -d "csrf=$TOKEN&action=login&callsign=AC9HP&fp=4286" \
+curl -s -b "$JAR" -c "$JAR" -d "csrf=$TOKEN&action=login&callsign=AC9HP&fp=-4286" \
   "http://127.0.0.1:$PORT/index.php" > "$TMP/login.html"
-grep -q 'Spot yourself, AC9HP' "$TMP/login.html"; check "login works" $((1-$?))
+grep -q 'Spot yourself, AC9HP' "$TMP/login.html"; check "login works (negative FP input, positive CSV seed)" $((1-$?))
+grep -q 'FP -4286' "$TMP/login.html"; check "badge shows FP -4286" $((1-$?))
 TOKEN=$(csrf "$TMP/login.html")
 
 # Spot
@@ -77,11 +78,13 @@ grep -q 'cluster relay is not switched on' "$TMP/spot.html"; check "relay disabl
 curl -s "http://127.0.0.1:$PORT/api.php" > "$TMP/api.json"
 grep -q '"sty_count":1' "$TMP/api.json"; check "api sty_count 1" $((1-$?))
 grep -q '"callsign":"AC9HP"' "$TMP/api.json"; check "api lists AC9HP" $((1-$?))
+grep -q '"fpn":-4286' "$TMP/api.json"; check "api fpn negative" $((1-$?))
 grep -q '"wild_count":0' "$TMP/api.json"; check "api wild_count 0" $((1-$?))
 
 # Admin page (AC9HP is_admin in seed)
 curl -s -b "$JAR" "http://127.0.0.1:$PORT/admin.php" > "$TMP/admin.html"
 grep -q 'Cluster relay log' "$TMP/admin.html"; check "admin page loads" $((1-$?))
+grep -q 'FP -4286' "$TMP/admin.html"; check "admin badge FP -4286" $((1-$?))
 grep -q 'PSK Reporter FT8/FT4 sweep' "$TMP/admin.html"; check "admin shows PSK feed status" $((1-$?))
 
 # QRT

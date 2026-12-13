@@ -16,11 +16,11 @@
 // ============================================================
 require_once __DIR__ . '/db.php';
 
-// Build the cluster comment, e.g. "FP 4286 QRP CW 5W IN CQ FP"
+// Build the cluster comment, e.g. "FP -4286 QRP CW 5W IN CQ FP"
 // Kept to ~30 chars (classic cluster comment field).
 function fpspot_cluster_comment($spot, $max = 30) {
     $parts = array();
-    if ((int)$spot['fpn'] > 0) $parts[] = 'FP ' . (int)$spot['fpn'];
+    if ((int)$spot['fpn'] !== 0) $parts[] = 'FP ' . fpspot_fpn($spot['fpn']);
     $parts[] = 'QRP';
     $parts[] = $spot['mode'];
     if ($spot['power_w'] !== null && $spot['power_w'] !== '') {
@@ -37,7 +37,7 @@ function fpspot_cluster_comment($spot, $max = 30) {
     }
     return substr($comment, 0, $max);
 }
-// "DX 7030.0 AC9HP FP 4286 QRP CW 5W IN"
+// "DX 7030.0 AC9HP FP -4286 QRP CW 5W IN"
 function fpspot_cluster_command($spot) {
     $call = fpspot_normalise_callsign($spot['callsign']);
     $freq = number_format((float)$spot['freq_khz'], 1, '.', '');

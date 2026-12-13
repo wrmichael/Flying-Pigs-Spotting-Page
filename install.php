@@ -22,7 +22,8 @@ try {
             $pdo->beginTransaction();
             while (($row = fgetcsv($fh)) !== false) {
                 if (count($row) < 6) continue;
-                $ins->execute(array(':f' => (int)$row[0],
+                // CSV may carry either sign; store negative.
+                $ins->execute(array(':f' => fpspot_fpn($row[0]),
                     ':c' => strtoupper(trim($row[1])), ':n' => trim($row[2]),
                     ':s' => trim($row[3]), ':sk' => (int)$row[4], ':ad' => (int)$row[5]));
                 $n++;

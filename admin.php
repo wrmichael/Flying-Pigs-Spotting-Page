@@ -228,7 +228,7 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
   <div class="spot-row">
     <strong><?php echo fpspot_h($p['callsign']); ?></strong>
     <?php echo $p['is_javelina'] ? '<span class="badge">Javelina</span>'
-        : '<span class="badge">FP ' . (int)$p['fpn'] . '</span>'; ?>
+        : '<span class="badge">FP ' . fpspot_fpn($p['fpn']) . '</span>'; ?>
     <?php echo fpspot_h($p['freq_khz']); ?> kHz <?php echo fpspot_h($p['band'] . ' ' . $p['mode']); ?>
     &middot; <?php echo (int)$p['minutes_left']; ?> min left
     &middot; relay: <?php echo fpspot_h($s['relay_status']); ?>

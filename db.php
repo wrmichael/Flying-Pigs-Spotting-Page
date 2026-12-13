@@ -125,6 +125,20 @@ function fpspot_create_schema(PDO $pdo) {
         command TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL
     )");
+    // One-time sign migration for rows written before FP
+    // numbers went negative. Guarded by a cheap existence
+    // check so steady-state polls stay read-only. The shared
+    // awards roster (members) is NOT touched in shared mode;
+    // a standalone roster is ours, so flip that one.
+    foreach (array('spots', 'external_spots') as $t) {
+        if ($pdo->query("SELECT 1 FROM $t WHERE fpn > 0 LIMIT 1")->fetch()) {
+            $pdo->exec("UPDATE $t SET fpn = -ABS(fpn) WHERE fpn > 0");
+        }
+    }
+    if (!fpspot_is_shared()
+        && $pdo->query("SELECT 1 FROM members WHERE fpn > 0 LIMIT 1")->fetch()) {
+        $pdo->exec("UPDATE members SET fpn = -ABS(fpn) WHERE fpn > 0");
+    }
 }
 
 // --- Validation / formatting helpers -------------------------
@@ -184,6 +198,12 @@ function fpspot_sanitise_comment($s, $max = 80) {
 function fpspot_h($s) {
     return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8');
 }
+// FP numbers are NEGATIVE everywhere (Wayne, 2026-12-13):
+// displayed, stored in spots/external_spots, session, API.
+// Javelina/club = 0. Inputs of either sign normalise via
+// -abs(); roster rows may carry either sign (live roster
+// negative, standalone CSV positive) and are matched by ABS.
+function fpspot_fpn($v) { return -abs((int)$v); }
 
 // --- CSRF ------------------------------------------------------
 function fpspot_csrf_token() {
@@ -202,13 +222,18 @@ function fpspot_csrf_ok($token) {
 // --- Identity --------------------------------------------------
 // Current user from this app's keys or the shared fp_user key
 // (awards/chat login). Returns null when not logged in.
-// fpn is POSITIVE here (0 = Javelina); fp_user stores negative.
+// fpn is NEGATIVE here (0 = Javelina), same as fp_user.
+// Legacy positive session values are normalised on read.
 function fpspot_current_user(PDO $pdo) {
     fpspot_session_start();
     if (!empty($_SESSION['fpspot_call'])) {
+        $sessFpn = !empty($_SESSION['fpspot_javelina']) ? 0
+            : fpspot_fpn(isset($_SESSION['fpspot_fpn'])
+                ? $_SESSION['fpspot_fpn'] : 0);
+        $_SESSION['fpspot_fpn'] = $sessFpn; // migrate legacy +
         return array(
             'call' => $_SESSION['fpspot_call'],
-            'fpn' => (int)$_SESSION['fpspot_fpn'],
+            'fpn' => $sessFpn,
             'is_javelina' => !empty($_SESSION['fpspot_javelina']),
             'name' => isset($_SESSION['fpspot_name']) ? $_SESSION['fpspot_name'] : '',
             'state' => isset($_SESSION['fpspot_state']) ? $_SESSION['fpspot_state'] : '',
@@ -218,8 +243,8 @@ function fpspot_current_user(PDO $pdo) {
         && !empty($_SESSION['fp_user']['call'])) {
         $u = $_SESSION['fp_user'];
         $isJav = !empty($u['is_javelina']);
-        $fpn = $isJav ? 0 : abs((int)(isset($u['fpn']) ? $u['fpn'] : 0));
-        if (!$isJav && $fpn < 1) return null;
+        $fpn = $isJav ? 0 : fpspot_fpn(isset($u['fpn']) ? $u['fpn'] : 0);
+        if (!$isJav && $fpn === 0) return null;
         $call = fpspot_normalise_callsign($u['call']);
         $name = isset($u['name']) ? (string)$u['name'] : '';
         $state = '';
@@ -240,7 +265,7 @@ function fpspot_set_session($call, $fpn, $isJav, $name, $state, $regen = true) {
     fpspot_session_start();
     if ($regen) session_regenerate_id(true);
     $_SESSION['fpspot_call'] = $call;
-    $_SESSION['fpspot_fpn'] = (int)$fpn;
+    $_SESSION['fpspot_fpn'] = $isJav ? 0 : fpspot_fpn($fpn);
     $_SESSION['fpspot_javelina'] = $isJav ? 1 : 0;
     $_SESSION['fpspot_name'] = (string)$name;
     $_SESSION['fpspot_state'] = (string)$state;
@@ -251,7 +276,7 @@ function fpspot_set_session($call, $fpn, $isJav, $name, $state, $regen = true) {
 function fpspot_set_shared_session($call, $fpn, $isJav, $name, $email) {
     $_SESSION['fp_user'] = array(
         'call' => $call,
-        'fpn' => $isJav ? 0 : -abs((int)$fpn),
+        'fpn' => $isJav ? 0 : fpspot_fpn($fpn),
         'name' => (string)$name,
         'email' => (string)$email,
         'is_javelina' => $isJav ? 1 : 0,
@@ -265,7 +290,8 @@ function fpspot_logout() {
 }
 function fpspot_lookup_member(PDO $pdo, $call, $fpn) {
     try {
-        $stmt = $pdo->prepare("SELECT * FROM members WHERE callsign = :c AND fpn = :f");
+        // Roster fpn sign varies by source; match magnitude.
+        $stmt = $pdo->prepare("SELECT * FROM members WHERE callsign = :c AND ABS(fpn) = CAST(:f AS INTEGER)");
         $stmt->execute(array(':c' => $call, ':f' => abs((int)$fpn)));
         $row = $stmt->fetch();
         return $row ? $row : null;
@@ -276,7 +302,8 @@ function fpspot_lookup_member(PDO $pdo, $call, $fpn) {
 function fpspot_is_admin(PDO $pdo, $user) {
     if (!$user || $user['is_javelina']) return false;
     foreach (unserialize(FPSPOT_ADMINS) as $pair) {
-        if ($pair[0] === $user['call'] && (int)$pair[1] === (int)$user['fpn']) return true;
+        if ($pair[0] === $user['call']
+            && abs((int)$pair[1]) === abs((int)$user['fpn'])) return true;
     }
     $m = fpspot_lookup_member($pdo, $user['call'], $user['fpn']);
     return $m && (int)$m['is_admin'] === 1;
@@ -363,14 +390,17 @@ function fpspot_save_spot(PDO $pdo, $user, $freqKhz, $mode, $powerW, $comment, $
     }
     $comment = fpspot_sanitise_comment($comment);
     $expires = $now + $durationMin * 60;
-    $stmt = $pdo->prepare("SELECT * FROM spots WHERE callsign = :c AND fpn = :f AND ended_at IS NULL");
-    $stmt->execute(array(':c' => $user['call'], ':f' => (int)$user['fpn']));
+    $fpn = $user['is_javelina'] ? 0 : fpspot_fpn($user['fpn']);
+    // ABS match so a legacy positive active row QSYs in place
+    // (and is rewritten negative below) instead of duplicating.
+    $stmt = $pdo->prepare("SELECT * FROM spots WHERE callsign = :c AND ABS(fpn) = CAST(:f AS INTEGER) AND ended_at IS NULL");
+    $stmt->execute(array(':c' => $user['call'], ':f' => abs($fpn)));
     $existing = $stmt->fetch();
     if ($existing) {
-        $upd = $pdo->prepare("UPDATE spots SET name=:n, state=:s, is_javelina=:j,
+        $upd = $pdo->prepare("UPDATE spots SET fpn=:f, name=:n, state=:s, is_javelina=:j,
             freq_khz=:fq, band=:b, mode=:m, power_w=:p, comment=:cm,
             duration_min=:d, updated_at=:now, expires_at=:exp WHERE id=:id");
-        $upd->execute(array(':n' => $user['name'], ':s' => $user['state'],
+        $upd->execute(array(':f' => $fpn, ':n' => $user['name'], ':s' => $user['state'],
             ':j' => $user['is_javelina'] ? 1 : 0, ':fq' => $freqKhz, ':b' => $band,
             ':m' => $mode, ':p' => $powerW, ':cm' => $comment, ':d' => $durationMin,
             ':now' => $now, ':exp' => $expires, ':id' => $existing['id']));
@@ -380,7 +410,7 @@ function fpspot_save_spot(PDO $pdo, $user, $freqKhz, $mode, $powerW, $comment, $
             (callsign, fpn, name, state, is_javelina, freq_khz, band, mode,
              power_w, comment, duration_min, spotted_at, updated_at, expires_at)
             VALUES (:c,:f,:n,:s,:j,:fq,:b,:m,:p,:cm,:d,:now,:now,:exp)");
-        $ins->execute(array(':c' => $user['call'], ':f' => (int)$user['fpn'],
+        $ins->execute(array(':c' => $user['call'], ':f' => $fpn,
             ':n' => $user['name'], ':s' => $user['state'],
             ':j' => $user['is_javelina'] ? 1 : 0, ':fq' => $freqKhz, ':b' => $band,
             ':m' => $mode, ':p' => $powerW, ':cm' => $comment, ':d' => $durationMin,
@@ -398,9 +428,11 @@ function fpspot_get_spot(PDO $pdo, $id) {
 }
 function fpspot_end_spot(PDO $pdo, $user, $now = null) {
     $now = $now === null ? time() : (int)$now;
-    $stmt = $pdo->prepare("UPDATE spots SET ended_at = :now
-        WHERE callsign = :c AND fpn = :f AND ended_at IS NULL");
-    $stmt->execute(array(':now' => $now, ':c' => $user['call'], ':f' => (int)$user['fpn']));
+    $stmt = $pdo->prepare("UPDATE spots SET ended_at = :now,
+        fpn = -ABS(fpn)
+        WHERE callsign = :c AND ABS(fpn) = CAST(:f AS INTEGER) AND ended_at IS NULL");
+    $stmt->execute(array(':now' => $now, ':c' => $user['call'],
+        ':f' => abs((int)$user['fpn'])));
     return $stmt->rowCount() > 0;
 }
 // Currently active spots (not ended, not expired), newest first.
@@ -419,9 +451,10 @@ function fpspot_active_spots(PDO $pdo, $band = '', $now = null) {
 }
 function fpspot_my_active_spot(PDO $pdo, $user, $now = null) {
     $now = $now === null ? time() : (int)$now;
-    $stmt = $pdo->prepare("SELECT * FROM spots WHERE callsign=:c AND fpn=:f
+    $stmt = $pdo->prepare("SELECT * FROM spots WHERE callsign=:c AND ABS(fpn)=CAST(:f AS INTEGER)
         AND ended_at IS NULL AND expires_at > :now");
-    $stmt->execute(array(':c' => $user['call'], ':f' => (int)$user['fpn'], ':now' => $now));
+    $stmt->execute(array(':c' => $user['call'],
+        ':f' => abs((int)$user['fpn']), ':now' => $now));
     $row = $stmt->fetch();
     return $row ? $row : null;
 }
@@ -443,7 +476,7 @@ function fpspot_public_spot($row, $now = null) {
     $now = $now === null ? time() : (int)$now;
     return array(
         'callsign' => $row['callsign'],
-        'fpn' => (int)$row['fpn'],
+        'fpn' => fpspot_fpn($row['fpn']),
         'is_javelina' => (int)$row['is_javelina'] === 1,
         'name' => $row['name'],
         'state' => $row['state'],

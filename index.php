@@ -95,7 +95,7 @@ $shared = fpspot_is_shared();
     </label>
     <?php else: ?>
     <label>FP number (members)
-      <input name="fp" inputmode="numeric" autocomplete="off" placeholder="4286">
+      <input name="fp" inputmode="numeric" autocomplete="off" placeholder="-4286">
     </label>
     <label>Password (Javelina only)
       <input name="password" type="password" autocomplete="current-password">
@@ -108,7 +108,7 @@ $shared = fpspot_is_shared();
 <section class="panel spot-panel">
   <h2>Spot yourself, <?php echo fpspot_h($user['call']); ?><?php
     echo $user['is_javelina'] ? ' <span class="badge">Javelina</span>'
-        : ' <span class="badge">FP ' . (int)$user['fpn'] . '</span>'; ?></h2>
+        : ' <span class="badge">FP ' . fpspot_fpn($user['fpn']) . '</span>'; ?></h2>
   <?php if ($mySpot): ?>
   <p class="notice">You're currently listed on
     <?php echo fpspot_h(rtrim(rtrim(number_format((float)$mySpot['freq_khz'], 1, '.', ''), '0'), '.')); ?> kHz

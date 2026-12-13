@@ -6,10 +6,10 @@ function check(name, cond) {
   if (cond) { pass++; console.log('ok - ' + name); }
   else { fail++; console.log('FAIL - ' + name); }
 }
-const sty = { callsign: 'KB9BVN', fpn: 57, name: 'Brian', state: 'IN',
+const sty = { callsign: 'KB9BVN', fpn: -57, name: 'Brian', state: 'IN',
   freq_khz: 7030, band: '40M', mode: 'CW', power_w: 5,
   comment: 'CQ FP sprint', spotted_utc: '19:11', minutes_left: 25 };
-const wild = { callsign: 'F8PIG', fpn: 4022, name: 'Pierre',
+const wild = { callsign: 'F8PIG', fpn: -4022, name: 'Pierre',
   state: 'FRANCE', freq_khz: 14074.5, band: '20M', mode: 'FT8',
   sources: ['psk', 'cluster'], spotter: 'OK1ABC', skimmer: 'K1ABC',
   snr: -7, psk_rx: 14, psk_snr: -7, psk_heard_by: 'K1ABC',
@@ -27,7 +27,9 @@ check('partial name', S.matchesSearch(sty, 'bri')
 check('FP# bare, negative, fp and fp- prefixes',
   S.matchesSearch(sty, '57') && S.matchesSearch(sty, '-57')
   && S.matchesSearch(sty, 'fp57') && S.matchesSearch(sty, 'FP-57')
-  && S.matchesSearch(wild, 'fp-4022'));
+  && S.matchesSearch(sty, 'fp -57')
+  && S.matchesSearch(wild, '4022') && S.matchesSearch(wild, '-4022')
+  && S.matchesSearch(wild, 'fp4022') && S.matchesSearch(wild, 'fp-4022'));
 check('state and country', S.matchesSearch(sty, 'in')
   && S.matchesSearch(wild, 'france'));
 check('freq kHz and MHz', S.matchesSearch(sty, '7030')

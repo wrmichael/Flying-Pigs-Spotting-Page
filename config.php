@@ -26,18 +26,21 @@ fpspot_def('FPSPOT_DB_PATH', dirname(__DIR__) . '/fpspot-data/spot.sqlite');
 // Roster CSV for standalone seeding by install.php (optional;
 // NOT shipped - member privacy). Columns:
 // fpn,callsign,firstname,state,is_sk,is_admin
+// (fpn may be positive or negative in the CSV; it is stored
+// and displayed negative, e.g. -4286. Javelina/club = 0.)
 fpspot_def('FPSPOT_MEMBERS_CSV', __DIR__ . '/members.csv');
 // Links shown to members who need an account / a Javelina login.
 fpspot_def('FPSPOT_AWARDS_URL', '/awards/');
 fpspot_def('FPSPOT_CHAT_URL', '/chat/');
 
-// Admins (callsign + positive FP number), same list as awards.
+// Admins (callsign + FP number, negative; a positive value
+// in config.local.php also works - compared by magnitude).
 // Roster super/is_admin flag also grants admin, like awards.
 fpspot_def('FPSPOT_ADMINS', serialize(array(
-    array('N8IE', 6),      // Dan, Trustee
-    array('KB9BVN', 57),   // Brian, Contest Admin
-    array('W0EB', 616),    // Jim, Editor
-    array('AC9HP', 4286),  // Wayne, creator
+    array('N8IE', -6),      // Dan, Trustee
+    array('KB9BVN', -57),   // Brian, Contest Admin
+    array('W0EB', -616),    // Jim, Editor
+    array('AC9HP', -4286),  // Wayne, creator
 )));
 
 // Spot durations offered (minutes) and the default.

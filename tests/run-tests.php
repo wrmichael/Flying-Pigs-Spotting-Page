@@ -31,7 +31,7 @@ function check($name, $cond) {
 }
 $pdo = fpspot_db();
 $now = 1765500000; // fixed clock for expiry tests
-$wayne = array('call' => 'AC9HP', 'fpn' => 4286, 'is_javelina' => false,
+$wayne = array('call' => 'AC9HP', 'fpn' => -4286, 'is_javelina' => false,
                'name' => 'Wayne', 'state' => 'IN');
 $jav = array('call' => 'K0DOG', 'fpn' => 0, 'is_javelina' => true,
              'name' => '', 'state' => '');
@@ -51,6 +51,7 @@ check('comment strips angle brackets', fpspot_sanitise_comment('<b>hi</b>') === 
 // Spot create / durations / expiry
 list($spot, $err) = fpspot_save_spot($pdo, $wayne, 7030, 'CW', 5, 'CQ FP', 30, $now);
 check('spot created', $spot && $err === '');
+check('spot fpn stored negative', (int)$spot['fpn'] === -4286);
 check('spot band derived', $spot['band'] === '40M');
 check('expiry = +30min', (int)$spot['expires_at'] === $now + 1800);
 check('active list has 1', count(fpspot_active_spots($pdo, '', $now + 60)) === 1);
@@ -82,6 +83,9 @@ check('javelina spot saved', $jspot && (int)$jspot['is_javelina'] === 1);
 $pub = fpspot_public_spot($jspot, $now);
 check('public shape has no email', !isset($pub['email']));
 check('minutes left computed', $pub['minutes_left'] === 15);
+check('javelina public fpn stays 0', $pub['fpn'] === 0);
+check('public spot fpn negative (legacy + row too)',
+    fpspot_public_spot(array_merge($qsy, array('fpn' => 4286)), $now)['fpn'] === -4286);
 
 // QRT
 check('QRT ends spot', fpspot_end_spot($pdo, $wayne, $now + 180) === true);
@@ -92,7 +96,10 @@ check('second QRT is no-op', fpspot_end_spot($pdo, $wayne, $now + 180) === false
 $cmdSpot = array('callsign' => 'AC9HP', 'fpn' => 4286, 'freq_khz' => 7030,
     'mode' => 'CW', 'power_w' => 5, 'state' => 'IN', 'comment' => 'CQ FP');
 check('cluster command format',
-    fpspot_cluster_command($cmdSpot) === 'DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP');
+    fpspot_cluster_command($cmdSpot) === 'DX 7030.0 AC9HP FP -4286 QRP CW 5W IN CQ FP');
+$cmdSpotNeg = $cmdSpot; $cmdSpotNeg['fpn'] = -4286;
+check('cluster command no double negation',
+    fpspot_cluster_command($cmdSpotNeg) === 'DX 7030.0 AC9HP FP -4286 QRP CW 5W IN CQ FP');
 $evil = $cmdSpot; $evil['comment'] = "hi\r\nDX 14000.0 EVILCALL pwned";
 $evilCmd = fpspot_cluster_command($evil);
 check('cluster command single line', strpos($evilCmd, "\n") === false && strpos($evilCmd, "\r") === false);
@@ -126,7 +133,7 @@ proc_close($proc);
 $logText = file_exists($log) ? file_get_contents($log) : '';
 check('relay success status', $status === 'sent');
 check('mock got login W8PIG', strpos($logText, 'GOT: W8PIG') !== false);
-check('mock got DX command', strpos($logText, 'GOT: DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP') !== false);
+check('mock got DX command', strpos($logText, 'GOT: DX 7030.0 AC9HP FP -4286 QRP CW 5W IN CQ FP') !== false);
 check('relay logged in DB', fpspot_get_spot($pdo, $s['id'])['relay_status'] === 'sent');
 
 // Rate-exempt (AC9HP, debugging): immediate second relay
@@ -327,7 +334,7 @@ $dxBody = json_decode($dxCalls[0][2], true);
 check('dxsummit payload shape', $dxCalls[0][0] === 'POST'
     && $dxBody['de_call'] === 'AC9HP' && $dxBody['dx_call'] === 'AC9HP'
     && $dxBody['frequency'] === '7030.0'
-    && strpos($dxBody['info'], 'FP 4286 QRP CW 5W IN') === 0
+    && strpos($dxBody['info'], 'FP -4286 QRP CW 5W IN') === 0
     && strlen($dxBody['info']) <= 60);
 check('dxsummit UA identifies the club page',
     strpos(implode(' ', $dxCalls[0][3]), 'fpqrp.org') !== false);
@@ -431,23 +438,60 @@ check('csrf bad token rejected', !fpspot_csrf_ok('deadbeef'));
 check('csrf empty rejected', !fpspot_csrf_ok(''));
 
 // Auth gate: standalone login against seeded roster
+// Roster sign varies: AC9HP positive (standalone CSV style),
+// KB9BVN negative (live roster style). Both must work.
 $pdo->exec("INSERT INTO members (fpn, callsign, firstname, state, is_sk, is_admin)
             VALUES (4286, 'AC9HP', 'Wayne', 'IN', 0, 0),
+                   (-57, 'KB9BVN', 'Brian', 'IN', 0, 0),
                    (9999, 'W9SK', 'Silent', 'IN', 1, 0)");
-list($u, $e) = fpspot_try_login($pdo, 'AC9HP', '', '4286');
-check('standalone member login', $u && $u['call'] === 'AC9HP' && $u['fpn'] === 4286);
+list($u, $e) = fpspot_try_login($pdo, 'AC9HP', '', '-4286');
+check('standalone login, negative FP input vs positive roster',
+    $u && $u['call'] === 'AC9HP' && $u['fpn'] === -4286
+    && $_SESSION['fpspot_fpn'] === -4286);
+fpspot_logout();
+list($u, $e) = fpspot_try_login($pdo, 'KB9BVN', '', '57');
+check('standalone login, positive FP input vs negative roster',
+    $u && $u['fpn'] === -57);
+fpspot_logout();
+check('lookup_member matches either roster/input sign',
+    fpspot_lookup_member($pdo, 'AC9HP', -4286) !== null
+    && fpspot_lookup_member($pdo, 'KB9BVN', 57) !== null
+    && fpspot_lookup_member($pdo, 'KB9BVN', -57) !== null);
+// Legacy positive session + shared fp_user of either sign.
+$_SESSION['fpspot_call'] = 'AC9HP'; $_SESSION['fpspot_fpn'] = 4286;
+$_SESSION['fpspot_javelina'] = 0;
+$legacyUser = fpspot_current_user($pdo);
+check('legacy positive session normalised negative',
+    $legacyUser['fpn'] === -4286 && $_SESSION['fpspot_fpn'] === -4286);
+fpspot_logout();
+$_SESSION['fp_user'] = array('call' => 'AC9HP', 'fpn' => 4286,
+    'name' => 'Wayne', 'is_javelina' => 0);
+check('shared fp_user positive normalised negative',
+    fpspot_current_user($pdo)['fpn'] === -4286);
+fpspot_logout();
+$_SESSION['fp_user'] = array('call' => 'AC9HP', 'fpn' => -4286,
+    'name' => 'Wayne', 'is_javelina' => 0);
+check('shared fp_user negative kept negative',
+    fpspot_current_user($pdo)['fpn'] === -4286);
 fpspot_logout();
 list($u2, $e2) = fpspot_try_login($pdo, 'AC9HP', '', '1111');
 check('wrong FP number refused', $u2 === null && $e2 !== '');
 list($u3, $e3) = fpspot_try_login($pdo, 'W9SK', '', '9999');
 check('Silent Key refused', $u3 === null);
-check('admin pair recognised', fpspot_is_admin($pdo, $wayne));
+check('admin pair recognised (negative user, negative config)',
+    fpspot_is_admin($pdo, $wayne));
+$waynePos = $wayne; $waynePos['fpn'] = 4286;
+check('admin pair recognised (positive user vs config)',
+    fpspot_is_admin($pdo, $waynePos));
 check('javelina not admin', !fpspot_is_admin($pdo, $jav));
 
 // --- Inbound spots (Piggies in the Wild), fixture JSON only ---
 require_once dirname(__DIR__) . '/external.php';
 $roster = fpspot_roster_set($pdo);
 check('roster has living member', isset($roster['AC9HP']));
+check('roster fpn negative from either roster sign',
+    $roster['AC9HP']['fpn'] === -4286 && $roster['KB9BVN']['fpn'] === -57
+    && $roster['W8PIG']['fpn'] === 0);
 check('roster excludes Silent Key', !isset($roster['W9SK']));
 check('roster includes W8PIG', isset($roster['W8PIG']));
 check('portable /P matches', fpspot_match_roster('AC9HP/P', $roster)[0] === 'AC9HP');
@@ -605,6 +649,30 @@ check('psk+cluster digi merge one row', $acCount === 1 && $acMerge
     && in_array('psk', $acMerge['sources'], true)
     && in_array('cluster', $acMerge['sources'], true));
 check('specific FT8 mode beats FT8/FT4', $acMerge && $acMerge['mode'] === 'FT8');
+check('wild fpn negative', $acMerge && $acMerge['fpn'] === -4286);
+check('external_spots stored negative (positive input row)',
+    (int)$pdo->query("SELECT MIN(fpn) FROM external_spots")->fetchColumn() === -4286
+    && (int)$pdo->query("SELECT COUNT(*) FROM external_spots WHERE fpn > 0")->fetchColumn() === 0);
+// Legacy positive active spot: own-spot match + QSY rewrites
+// the same row negative; QRT ends a legacy row too.
+$pdo->exec("DELETE FROM spots WHERE callsign='KB9BVN'");
+$pdo->prepare("INSERT INTO spots (callsign,fpn,name,state,is_javelina,
+    freq_khz,band,mode,power_w,comment,duration_min,spotted_at,
+    updated_at,expires_at) VALUES ('KB9BVN',57,'Brian','IN',0,7030,
+    '40M','CW',5,'',30,:t,:t,:e)")
+    ->execute(array(':t' => $now + 900, ':e' => $now + 2700));
+$brian = array('call' => 'KB9BVN', 'fpn' => -57, 'is_javelina' => false,
+               'name' => 'Brian', 'state' => 'IN');
+check('my_active_spot finds legacy positive row',
+    fpspot_my_active_spot($pdo, $brian, $now + 960) !== null);
+list($bQsy) = fpspot_save_spot($pdo, $brian, 14060, 'CW', 5, '', 30, $now + 960);
+check('QSY legacy row in place, stored negative',
+    $bQsy && (int)$bQsy['fpn'] === -57
+    && (int)$pdo->query("SELECT COUNT(*) FROM spots WHERE callsign='KB9BVN' AND ended_at IS NULL")->fetchColumn() === 1);
+$pdo->exec("UPDATE spots SET fpn=57 WHERE callsign='KB9BVN' AND ended_at IS NULL");
+check('QRT ends legacy positive row',
+    fpspot_end_spot($pdo, $brian, $now + 1000) === true
+    && fpspot_my_active_spot($pdo, $brian, $now + 1000) === null);
 
 
 // Admin settings panels collapsible (<details> + localStorage);

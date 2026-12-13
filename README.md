@@ -8,6 +8,16 @@ they QSY by spotting again, or they hit **QRT**. The spot is also
 relayed to the DX cluster network, so it shows up on DXWatch, DX Summit,
 HamQTH, and every other cluster-fed site.
 
+**FP numbers are negative** (e.g. FP -4286) everywhere on this page:
+both tables, badges, admin, the JSON API, the session, `spots` /
+`external_spots` storage, and the cluster/DX Summit comment
+(`FP -4286 QRP ...`). Javelina and the club station are 0 (badge, no
+number). Inputs accept either sign (4286 or -4286) and are converted;
+search matches 4286 / -4286 / fp4286 / fp-4286. Roster rows may carry
+either sign (live roster negative, standalone CSV positive) and are
+matched by magnitude; the shared awards roster itself is never
+rewritten. Legacy positive spot rows are flipped on first load.
+
 Part of the same family as the club chat (`/chat/`) and WAS/DX awards
 (`/awards/`): PHP 7.4 + SQLite, one shared login, no framework, no
 build step. Installs as `fpqrp.org/spot/`.
@@ -130,7 +140,7 @@ DX Summit's web-spot endpoint over HTTPS (see DX Summit
 transport below):
 
 ```
-DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP
+DX 7030.0 AC9HP FP -4286 QRP CW 5W IN CQ FP
 ```
 
 The spotter shows as the club callsign (**W8PIG**, fixed mode) or
@@ -238,7 +248,7 @@ default):
   cluster network with a `-@` spotter suffix, so they show on
   DXWatch and friends. `de_call` follows spotter mode
   (member = self-spot under your own call, fixed = W8PIG);
-  `info` is the usual `FP nnnn QRP mode power state` comment,
+  `info` is the usual `FP -nnnn QRP mode power state` comment,
   capped ~60 chars. Requests identify the club page in the
   User-Agent. Same enabled/test-mode/rate-limit/exempt gates;
   test mode and Test connection only validate the payload and
@@ -295,7 +305,8 @@ before relying on it.
    For standalone mode (no awards DB), set `FPSPOT_WAS_DB_PATH` to
    `''`; the app uses its own DB outside the folder and members log in
    with callsign + FP number against a roster seeded from a
-   `members.csv` you supply (`fpn,callsign,firstname,state,is_sk,is_admin`).
+   `members.csv` you supply (`fpn,callsign,firstname,state,is_sk,is_admin`;
+   `fpn` may be positive or negative in the CSV — stored negative).
    The roster CSV is **not** in this repo (member privacy).
 3. Visit `spot/install.php` once (creates the spots tables; seeds the
    roster in standalone mode), then **delete `install.php`**.

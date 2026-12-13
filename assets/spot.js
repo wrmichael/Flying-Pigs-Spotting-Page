@@ -91,7 +91,7 @@
   }
   function fpCell(s) {
     if (s.is_javelina) return '<span class="badge">Javelina</span>';
-    if (s.fpn) return esc(s.fpn);
+    if (s.fpn) return esc(-Math.abs(s.fpn));
     return '<span class="badge">Club</span>';
   }
   function table(headers, rows) {
