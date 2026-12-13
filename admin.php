@@ -51,6 +51,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ? $_POST['min_interval'] : '',
                 'rate_exempt' => isset($_POST['rate_exempt'])
                     ? $_POST['rate_exempt'] : '',
+                'spothole_api_key' => isset($_POST['spothole_api_key'])
+                    ? (string)$_POST['spothole_api_key'] : '',
+                'clear_spothole_api_key' =>
+                    isset($_POST['clear_spothole_api_key']) ? 1 : 0,
+                'spothole_home_node' => isset($_POST['spothole_home_node'])
+                    ? $_POST['spothole_home_node'] : '',
+                'spothole_cluster_call' =>
+                    isset($_POST['spothole_cluster_call'])
+                    ? $_POST['spothole_cluster_call'] : '',
+                'spothole_cluster_password' =>
+                    isset($_POST['spothole_cluster_password'])
+                    ? (string)$_POST['spothole_cluster_password'] : '',
+                'clear_spothole_cluster_password' =>
+                    isset($_POST['clear_spothole_cluster_password']) ? 1 : 0,
             );
             if ($_POST['action'] === 'relay_save') {
                 list($st, $msg, $relayForm) =
@@ -97,9 +111,11 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
   <h1>Spotting Page Admin</h1>
   <p class="tagline">Cluster relay: <?php
     echo $relay['enabled']
-        ? 'enabled, ' . ($relay['transport'] === 'dxsummit'
+        ? 'enabled, ' . ($relay['transport'] === 'spothole'
+              ? 'via Spothole API (HTTPS, upstream to cluster)'
+              : ($relay['transport'] === 'dxsummit'
               ? 'via DX Summit web spot (HTTPS)'
-              : fpspot_h($relay['host']) . ':' . (int)$relay['port'])
+              : fpspot_h($relay['host']) . ':' . (int)$relay['port']))
           . ' as ' . ($relay['spotter_mode'] === 'member'
               ? 'each member (self-spot)'
               : fpspot_h($relay['fixed_call']))
@@ -137,12 +153,48 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       Test mode (check only, send NO spot)</label>
     <label>Transport
       <select name="transport" id="relay-transport">
+        <option value="spothole"<?php echo $relayForm['transport'] === 'spothole' ? ' selected' : ''; ?>>Spothole API (HTTPS, upstream to cluster)</option>
         <option value="dxsummit"<?php echo $relayForm['transport'] === 'dxsummit' ? ' selected' : ''; ?>>DX Summit web spot (HTTPS - works when hosting blocks telnet)</option>
         <option value="telnet"<?php echo $relayForm['transport'] === 'telnet' ? ' selected' : ''; ?>>Telnet DX cluster node (host/port below)</option>
       </select>
-      <span class="fineprint">DX Summit spots propagate to the
-      cluster network (spotter shows with a -@ suffix). Host, port,
-      password and TLS fields below apply to telnet only.</span></label>
+      <span class="fineprint">Spothole and DX Summit work over HTTPS
+      when hosting blocks telnet. Host, port, node password and TLS
+      fields apply to telnet only; the Spothole fields below apply
+      to Spothole only.</span></label>
+    <p class="fineprint spothole-field">Spothole upstream note:
+      propagation to the cluster network needs the cluster
+      credentials below <em>and</em> <strong>fixed spotter mode
+      (W8PIG)</strong> - the credential callsign base must match
+      the spotter, so in member mode spots land on Spothole only
+      (the relay log says so). The cluster password is the
+      password set on the home node for W8PIG; the API key is
+      issued by the Spothole server owner (M0TRT).</p>
+    <label class="spothole-field">Spothole API key
+      <input type="password" name="spothole_api_key" value="" autocomplete="new-password"
+        placeholder="<?php echo $relay['spothole_api_key'] !== '' ? '(set - blank keeps it)' : '(none set - required for Spothole relay)'; ?>">
+      <span class="fineprint">Write-only: never displayed or logged.
+      Blank keeps the current key.</span></label>
+    <label class="check spothole-field"><input type="checkbox" name="clear_spothole_api_key" value="1">
+      Clear saved Spothole API key</label>
+    <label class="spothole-field">Spothole home node (upstream Cluster)
+      <input name="spothole_home_node" maxlength="120"
+        value="<?php echo fpspot_h($relayForm['spothole_home_node']); ?>"
+        placeholder="spothole.app:7300">
+      <span class="fineprint">host[:port] Spothole logs in to for
+      upstream propagation (default port 7300).</span></label>
+    <label class="spothole-field">Spothole cluster callsign
+      <input name="spothole_cluster_call" maxlength="16"
+        value="<?php echo fpspot_h($relayForm['spothole_cluster_call']); ?>"
+        placeholder="blank = spotter call, e.g. W8PIG-3">
+      <span class="fineprint">SSID allowed; its base must match the
+      spotter call (fixed W8PIG mode for upstream).</span></label>
+    <label class="spothole-field">Spothole cluster password
+      <input type="password" name="spothole_cluster_password" value="" autocomplete="new-password"
+        placeholder="<?php echo $relay['spothole_cluster_password'] !== '' ? '(set - blank keeps it)' : '(none set - Spothole only, no upstream)'; ?>">
+      <span class="fineprint">Password set on the home node for
+      W8PIG. Write-only: never displayed or logged. Blank keeps it.</span></label>
+    <label class="check spothole-field"><input type="checkbox" name="clear_spothole_cluster_password" value="1">
+      Clear saved Spothole cluster password</label>
     <label class="telnet-field">Cluster host
       <input name="host" maxlength="120"
         value="<?php echo fpspot_h($relayForm['host']); ?>"
@@ -186,8 +238,9 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       <button type="submit" name="action" value="relay_test">Test connection</button>
       <span class="fineprint">Test uses the values above, saved or not:
       telnet = connect + log in only; DX Summit = endpoint
-      reachability + payload check. No spot sent, no rate limit.
-      In member mode it acts as you.</span>
+      reachability + payload check; Spothole = GET options
+      reachability + API key / upstream credential status.
+      No spot sent, no rate limit. In member mode it acts as you.</span>
     </div>
   </form>
   <form method="post" class="inline">
@@ -288,16 +341,18 @@ document.querySelectorAll('details.admin-collapse').forEach(function (d) {
     try { localStorage.setItem(key, d.open ? '1' : '0'); } catch (e) {}
   });
 });
-// Grey out telnet-only fields when DX Summit transport is chosen.
+// Grey out transport-specific fields for the other transports.
 (function () {
   var sel = document.getElementById('relay-transport');
   if (!sel) return;
   function apply() {
-    var dx = sel.value === 'dxsummit';
+    // Opacity only: disabling inputs would drop them from
+    // the POST and break validation of the saved values.
     document.querySelectorAll('.telnet-field').forEach(function (el) {
-      // Opacity only: disabling inputs would drop them from
-      // the POST and break validation of the saved values.
-      el.style.opacity = dx ? '0.45' : '';
+      el.style.opacity = sel.value === 'telnet' ? '' : '0.45';
+    });
+    document.querySelectorAll('.spothole-field').forEach(function (el) {
+      el.style.opacity = sel.value === 'spothole' ? '' : '0.45';
     });
   }
   sel.addEventListener('change', apply); apply();

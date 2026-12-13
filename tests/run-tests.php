@@ -430,6 +430,213 @@ fpspot_cluster_reset_settings($pdo, $wayne);
 check('reset clears dxsummit transport to config telnet',
     fpspot_cluster_settings($pdo)['transport'] === 'telnet');
 
+// --- Spothole transport: mock HTTP only, never the real API ---
+check('spothole mode mapping',
+    fpspot_spothole_mode('CW') === 'CW'
+    && fpspot_spothole_mode('SSB') === 'SSB'
+    && fpspot_spothole_mode('FT8') === 'FT8'
+    && fpspot_spothole_mode('FT4') === 'FT4'
+    && fpspot_spothole_mode('PSK') === 'DATA'
+    && fpspot_spothole_mode('DIGITAL') === 'DATA'
+    && fpspot_spothole_mode('OTHER') === 'DATA');
+check('spothole home node validation',
+    fpspot_spothole_valid_home_node('spothole.app:7300')
+    && fpspot_spothole_valid_home_node('dxc.example.org')
+    && !fpspot_spothole_valid_home_node('https://spothole.app')
+    && !fpspot_spothole_valid_home_node('spothole.app:99999')
+    && !fpspot_spothole_valid_home_node(''));
+check('spothole cluster call validation (SSID, blank ok)',
+    fpspot_spothole_valid_cluster_call('W8PIG-3')
+    && fpspot_spothole_valid_cluster_call('')
+    && !fpspot_spothole_valid_cluster_call('not a call'));
+$shBase = array(
+    'enabled'=>1,'test_mode'=>0,'transport'=>'spothole','host'=>'',
+    'port'=>'7300','spotter_mode'=>'fixed','fixed_call'=>'W8PIG',
+    'password'=>'','min_interval'=>'10','rate_exempt'=>'AC9HP',
+    'spothole_api_key'=>'test-key-123',
+    'spothole_home_node'=>'spothole.app:7300',
+    'spothole_cluster_call'=>'W8PIG-3',
+    'spothole_cluster_password'=>'cluster-secret');
+list($stSave, $msgSave, $cfgSh) =
+    fpspot_cluster_save_settings($pdo, $wayne, $shBase);
+check('spothole transport + fields saved in DB settings',
+    $stSave === 'saved' && $cfgSh['transport'] === 'spothole'
+    && $cfgSh['spothole_home_node'] === 'spothole.app:7300'
+    && $cfgSh['spothole_cluster_call'] === 'W8PIG-3');
+check('save message never contains spothole secrets',
+    strpos($msgSave, 'test-key-123') === false
+    && strpos($msgSave, 'cluster-secret') === false);
+// Blank secrets on re-save keep the stored ones.
+$shBlank = $shBase; $shBlank['spothole_api_key'] = '';
+$shBlank['spothole_cluster_password'] = '';
+list(, , $cfgSh2) = fpspot_cluster_save_settings($pdo, $wayne, $shBlank);
+check('blank spothole secrets keep stored values',
+    $cfgSh2['spothole_api_key'] === 'test-key-123'
+    && $cfgSh2['spothole_cluster_password'] === 'cluster-secret');
+// Sent with upstream Cluster (fixed W8PIG, credential W8PIG-3).
+$shCalls = array();
+$shOk = function ($m, $u, $b, $h, $t) use (&$shCalls) {
+    $shCalls[] = array($m, $u, $b, $h);
+    return array(201, 'OK', '');
+};
+$shSpot = relay_spot($pdo, $wayne, $now + 19000);
+list($statusSh, $msgSh) =
+    fpspot_cluster_relay($pdo, $shSpot, $now + 19000, $shOk);
+check('spothole relay sent (fixed, upstream)',
+    $statusSh === 'sent'
+    && strpos($msgSh, 'via Spothole as W8PIG') !== false
+    && strpos($msgSh, 'DXWatch') !== false);
+$shBody = json_decode($shCalls[0][2], true);
+check('spothole payload shape (Hz, epoch, QRP activity)',
+    $shCalls[0][0] === 'POST'
+    && strpos($shCalls[0][1], 'spothole.app/api/v1/spot') !== false
+    && $shBody['spot']['dx_call'] === 'AC9HP'
+    && $shBody['spot']['de_call'] === 'W8PIG'
+    && $shBody['spot']['freq'] === 7030000
+    && $shBody['spot']['time'] === $now + 19000
+    && $shBody['spot']['mode'] === 'CW'
+    && strpos($shBody['spot']['comment'], 'FP -4286 QRP CW 5W IN') === 0
+    && strlen($shBody['spot']['comment']) <= 60
+    && $shBody['spot']['activities'] === array('QRP'));
+check('spothole upstream handling credentials',
+    $shBody['handling']['upstream_providers'] === array('Cluster')
+    && $shBody['handling']['upstream_credentials']['Cluster']['home_node']
+        === 'spothole.app:7300'
+    && $shBody['handling']['upstream_credentials']['Cluster']['callsign']
+        === 'W8PIG-3'
+    && $shBody['handling']['upstream_credentials']['Cluster']['password']
+        === 'cluster-secret');
+check('spothole X-API-Key header sent',
+    strpos(implode(' ', $shCalls[0][3]), 'X-API-Key: test-key-123') !== false);
+$shDetail = fpspot_get_spot($pdo, $shSpot['id'])['relay_detail'];
+check('spothole log: upstream noted, secrets absent',
+    strpos($shDetail, 'Sent via Spothole as W8PIG') !== false
+    && strpos($shDetail, 'upstream Cluster') !== false
+    && strpos($shDetail, 'test-key-123') === false
+    && strpos($shDetail, 'cluster-secret') === false
+    && strpos($msgSh, 'test-key-123') === false);
+// Blank cluster call derives de_call (upstream still included).
+list($shPayload) = fpspot_spothole_payload($shSpot, 'W8PIG',
+    array_merge($cfgSh, array('spothole_cluster_call' => '')), $now);
+check('blank cluster call derives de_call for upstream',
+    $shPayload['handling']['upstream_credentials']['Cluster']['callsign']
+        === 'W8PIG');
+// Member mode: credential base mismatch = Spothole only, honest log.
+$shMember = $shBlank; $shMember['spotter_mode'] = 'member';
+fpspot_cluster_save_settings($pdo, $wayne, $shMember);
+$shCalls = array();
+$shOnlySpot = relay_spot($pdo, $wayne, $now + 19100);
+list($statusSh2, $msgSh2) =
+    fpspot_cluster_relay($pdo, $shOnlySpot, $now + 19100, $shOk);
+$shBody2 = json_decode($shCalls[0][2], true);
+check('spothole member mismatch: sent, no handling block',
+    $statusSh2 === 'sent' && !isset($shBody2['handling'])
+    && $shBody2['spot']['de_call'] === 'AC9HP');
+check('spothole-only log detail is honest',
+    strpos(fpspot_get_spot($pdo, $shOnlySpot['id'])['relay_detail'],
+        'sent to Spothole only, no upstream Cluster') !== false
+    && strpos($msgSh2, 'Spothole only') !== false
+    && strpos($msgSh2, 'self-spot') !== false);
+// 401 = rejected quoting body, echoed secret redacted.
+$sh401 = function ($m, $u, $b, $h, $t) {
+    return array(401, 'bad key test-key-123', '');
+};
+$sh401Spot = relay_spot($pdo, $wayne, $now + 19200);
+list($statusSh3) = fpspot_cluster_relay($pdo, $sh401Spot, $now + 19200, $sh401);
+$sh401Detail = fpspot_get_spot($pdo, $sh401Spot['id'])['relay_detail'];
+check('spothole 401 = rejected quoting body, key redacted',
+    $statusSh3 === 'rejected'
+    && strpos($sh401Detail, 'HTTP 401') !== false
+    && strpos($sh401Detail, 'bad key') !== false
+    && strpos($sh401Detail, 'test-key-123') === false);
+// 500 = failed quoting body.
+$sh500 = function ($m, $u, $b, $h, $t) {
+    return array(500, 'server exploded', '');
+};
+$sh500Spot = relay_spot($pdo, $wayne, $now + 19300);
+list($statusSh4) = fpspot_cluster_relay($pdo, $sh500Spot, $now + 19300, $sh500);
+check('spothole 500 = failed quoting body',
+    $statusSh4 === 'failed'
+    && strpos(fpspot_get_spot($pdo, $sh500Spot['id'])['relay_detail'],
+        'server exploded') !== false);
+// Test mode: GET /options only, never a POST; key/upstream noted.
+$shTestMode = $shBlank; $shTestMode['test_mode'] = 1;
+$shTestMode['spotter_mode'] = 'fixed';
+fpspot_cluster_save_settings($pdo, $wayne, $shTestMode);
+$shCalls = array();
+$shOptions = function ($m, $u, $b, $h, $t) use (&$shCalls) {
+    $shCalls[] = array($m, $u);
+    return array(200, '{"add_allowed":true,'
+        . '"spot_submit_providers":["Cluster"],'
+        . '"activities":["QRP"]}', '');
+};
+$shTestSpot = relay_spot($pdo, $wayne, $now + 19400);
+list($statusSh5, $msgSh5) =
+    fpspot_cluster_relay($pdo, $shTestSpot, $now + 19400, $shOptions);
+$shTestDetail = fpspot_get_spot($pdo, $shTestSpot['id'])['relay_detail'];
+check('spothole test mode: test_ok, GET options only, no post',
+    $statusSh5 === 'test_ok' && count($shCalls) === 1
+    && $shCalls[0][0] === 'GET'
+    && strpos($shCalls[0][1], '/api/v1/options') !== false
+    && strpos($msgSh5, 'no spot sent') !== false);
+check('spothole test detail: key set, upstream set, options parsed',
+    strpos($shTestDetail, 'API key set') !== false
+    && strpos($shTestDetail, 'upstream Cluster credentials set') !== false
+    && strpos($shTestDetail, 'add_allowed=true') !== false
+    && strpos($shTestDetail, 'Cluster') !== false
+    && strpos($shTestDetail, 'test-key-123') === false
+    && strpos($shTestDetail, 'cluster-secret') === false);
+// Test connection with no API key: reachable test_ok, key
+// absence stated clearly, still GET only.
+$shCalls = array();
+list($stTestSh, $detailSh) = fpspot_cluster_test_connection(
+    array_merge(fpspot_cluster_settings($pdo),
+        array('spothole_api_key' => '')), 'AC9HP', $shOptions);
+check('spothole test connection: missing key reported, GET only',
+    $stTestSh === 'test_ok' && count($shCalls) === 1
+    && $shCalls[0][0] === 'GET'
+    && strpos($detailSh, 'API key NOT configured') !== false
+    && strpos($detailSh, 'No spot submitted') !== false);
+// Missing API key on a real relay: failed, NO POST attempted.
+$shClear = $shBlank; $shClear['test_mode'] = 0;
+$shClear['clear_spothole_api_key'] = 1;
+list(, , $cfgSh3) = fpspot_cluster_save_settings($pdo, $wayne, $shClear);
+check('clear checkbox wipes spothole API key',
+    $cfgSh3['spothole_api_key'] === '');
+$shCalls = array();
+$shNoKeySpot = relay_spot($pdo, $wayne, $now + 19500);
+list($statusSh6) =
+    fpspot_cluster_relay($pdo, $shNoKeySpot, $now + 19500, $shOk);
+check('spothole missing key = failed, no POST',
+    $statusSh6 === 'failed' && count($shCalls) === 0
+    && strpos(fpspot_get_spot($pdo, $shNoKeySpot['id'])['relay_detail'],
+        'Spothole API key not configured') !== false);
+// Invalid spothole fields rejected on save, settings untouched.
+$shBad = $shBase; $shBad['spothole_home_node'] = 'bad node;rm';
+$shBad['spothole_cluster_call'] = 'not a call';
+list($stBadSh) = fpspot_cluster_save_settings($pdo, $wayne, $shBad);
+check('invalid spothole home node / cluster call rejected',
+    $stBadSh === 'invalid'
+    && fpspot_cluster_settings($pdo)['spothole_home_node']
+        === 'spothole.app:7300');
+fpspot_cluster_reset_settings($pdo, $wayne);
+$cfgShReset = fpspot_cluster_settings($pdo);
+check('reset clears spothole to config defaults',
+    $cfgShReset['transport'] === 'telnet'
+    && $cfgShReset['spothole_api_key'] === ''
+    && $cfgShReset['spothole_cluster_password'] === ''
+    && $cfgShReset['spothole_home_node'] === 'spothole.app:7300');
+// Admin form carries the spothole fields, secrets write-only.
+$adminSrcSh = file_get_contents(dirname(__DIR__) . '/admin.php');
+check('admin spothole option + write-only secret fields',
+    strpos($adminSrcSh,
+        'Spothole API (HTTPS, upstream to cluster)') !== false
+    && strpos($adminSrcSh, 'name="spothole_api_key"') !== false
+    && strpos($adminSrcSh, 'name="spothole_cluster_password"') !== false
+    && strpos($adminSrcSh, 'name="clear_spothole_api_key"') !== false
+    && strpos($adminSrcSh, 'spothole-field') !== false
+    && strpos($adminSrcSh, 'fixed spotter mode') !== false);
+
 
 // CSRF
 $tok = fpspot_csrf_token();

@@ -135,9 +135,9 @@ specific mode (FT8) beats a generic cluster mode (FT8/FT4).
 ## Cluster relay
 
 When a member spots (or QSYs), the server relays **one** spot to
-the DX cluster network — by telnet to a configured node, or via
-DX Summit's web-spot endpoint over HTTPS (see DX Summit
-transport below):
+the DX cluster network — by telnet to a configured node, via
+DX Summit's web-spot endpoint, or via the Spothole API, the
+latter two over HTTPS (see the transport sections below):
 
 ```
 DX 7030.0 AC9HP FP -4286 QRP CW 5W IN CQ FP
@@ -192,7 +192,9 @@ Admins manage the relay live on **spot/admin.php → DX cluster relay
 settings** (settings panels collapse by clicking their heading;
 open/closed is remembered per panel in the browser): enabled
 on/off, test mode on/off, **transport**
-(telnet / DX Summit), host (plain, or
+(Spothole / DX Summit / telnet), the Spothole fields (API key and
+cluster password write-only like the node password, home node,
+cluster callsign), host (plain, or
 `ssl://`/`tls://` prefixed), port, **spotter mode**, fixed callsign,
 node password (write-only — blank keeps it, never displayed or
 logged), rate-limit minutes, rate-exempt callsigns, TLS verify.
@@ -269,6 +271,57 @@ open) is the fallback. A short courtesy note to Radio Arcala
 (OH8X, who run DX Summit) explaining the club page, member
 self-spots and the 1-per-10-minutes rate limit is recommended
 before relying on it.
+
+### Spothole transport (HTTPS API, upstream to cluster)
+
+**Spothole** (spothole.app) is a documented API alternative to the
+undocumented DX Summit endpoint — verified from its OpenAPI
+2026-12-13. Transport **Spothole API (HTTPS, upstream to cluster)**
+POSTs JSON to `https://spothole.app/api/v1/spot` with an
+`X-API-Key` header: the spot (`dx_call`, `de_call`, `freq` in Hz,
+`time` as epoch seconds, `mode` — CW/SSB/FT8/FT4/RTTY pass through,
+other digital modes map to `DATA` — the usual
+`FP -nnnn QRP mode power state` comment capped ~60 chars, and
+`activities: ['QRP']`). `201 OK` is success; 401 (API key/CAPTCHA),
+403 (not allowed) and 422 (validation) log `rejected` with the
+response quoted; anything else logs `failed`. Same
+enabled/test-mode/rate-limit/exempt gates as the other transports;
+test mode and Test connection only `GET /api/v1/options` for
+reachability (plus `add_allowed` / provider / activity notes when
+parseable) and report API-key and upstream-credential status —
+**no spot is submitted**.
+
+**Setup — two credentials, both write-only in admin settings**
+(blank keeps the saved value, clear checkbox wipes it, never
+displayed or logged; `FPSPOT_SPOTHOLE_*` constants in
+config.local.php are the defaults):
+
+1. **API key** — issued by the Spothole server owner (**M0TRT**);
+   request one for the club page. Until it is saved, a real relay
+   fails honestly with "Spothole API key not configured" and no
+   request is made.
+2. **Upstream Cluster credentials** — propagation from Spothole to
+   the cluster network is *not* automatic: Spothole logs in to a
+   **home node** (`host[:port]`, default `spothole.app:7300`) as a
+   **cluster callsign** (SSID allowed, e.g. `W8PIG-3`; blank =
+   derive the spotter call) with the **cluster password** — the
+   password set on that home node for **W8PIG**. The credential
+   callsign's base must match the spotter (`de_call`), so upstream
+   propagation needs **fixed spotter mode (W8PIG)**. In member
+   mode, or with the password missing/mismatched, the spot still
+   lands on Spothole but the relay log says "sent to Spothole
+   only, no upstream Cluster" — it will not reach DXWatch.
+
+**Bring-up:** transport **Spothole**, spotter mode **fixed
+(W8PIG)**, API key + home node + cluster callsign/password saved,
+relay enabled, test mode **on** → Test connection (expect
+`test_ok`, "API key set", "upstream Cluster credentials set") →
+spot once (log: test mode, no spot sent) → test mode **off** →
+spot once for real and confirm it on DXWatch (proves upstream
+propagation), then clear the AC9HP rate-limit exemption. Keep
+**DX Summit as the backup transport** (one admin dropdown away)
+if Spothole or its upstream path misbehaves, and telnet remains
+the fallback if hosting ever opens the ports.
 
 ### Before enabling the relay — checklist for Wayne/Jim
 
@@ -363,7 +416,9 @@ CLI suite against a temp standalone DB and a **local mock cluster
 node** (`tests/mock-cluster.php`) — it never connects to a real node.
 Covers band derivation/validation, durations, expiry filtering, QSY
 update, QRT, Javelina spots, comment/telnet-injection sanitisation,
-cluster command formatting, relay success / rate-limit / refused /
+cluster command formatting, DX Summit + Spothole relay
+(mock HTTP: payload/headers, upstream vs Spothole-only, missing
+key, 401/500, GET-only test), relay success / rate-limit / refused /
 hanging-node paths, CSRF, the standalone login gate (including
 Silent Key refusal), HamQTH cluster/RBN parsing + merge, and the
 PSK Reporter sweep (fixture XML parse, roster/SK filtering,
@@ -382,7 +437,7 @@ api.php          JSON Sty + Wild lists (polled)
 admin.php        admin spots + relay log
 config.php       configuration (config.local.php overrides, unshipped)
 db.php           database, session/SSO, spot logic
-cluster.php      DX cluster relay: telnet node + DX Summit HTTPS
+cluster.php      DX cluster relay: telnet + DX Summit + Spothole
 external.php     HamQTH cluster/RBN + PSK Reporter inbound (Wild)
 poll.php         optional cron poller for inbound accumulation
 install.php      one-time setup - DELETE after running

@@ -237,18 +237,28 @@ $shared = fpspot_is_shared();
     Your spot shows here for the other piggies. (The DX cluster
     relay is not switched on right now.)
     <?php elseif ($relayCfg['spotter_mode'] === 'member'): ?>
-    Your spot is also relayed to the DX cluster network<?php
-    echo $relayCfg['transport'] === 'dxsummit' ? ' via DX Summit' : ''; ?> under
-    <strong>your own callsign</strong> - a self-spot - so it shows
-    up on DXWatch and the other cluster sites. Heads-up: some
+    Your spot is also relayed<?php
+    echo $relayCfg['transport'] === 'spothole' ? ' via Spothole'
+        : ($relayCfg['transport'] === 'dxsummit'
+            ? ' to the DX cluster network via DX Summit'
+            : ' to the DX cluster network'); ?> under
+    <strong>your own callsign</strong> - a self-spot<?php
+    echo $relayCfg['transport'] === 'spothole'
+        ? '.' : ', so it shows up on DXWatch and the other cluster sites.'; ?>
+    Heads-up: some
     contests ban self-spotting, so if you are contesting, check
     the rules before spotting yourself here.
     <?php else: ?>
-    Your spot is also relayed to the DX cluster network<?php
-    echo $relayCfg['transport'] === 'dxsummit' ? ' via DX Summit' : ''; ?> as
+    Your spot is also relayed<?php
+    echo $relayCfg['transport'] === 'spothole' ? ' via Spothole'
+        : ($relayCfg['transport'] === 'dxsummit'
+            ? ' to the DX cluster network via DX Summit'
+            : ' to the DX cluster network'); ?> as
     <strong><?php echo fpspot_h($relayCfg['fixed_call']); ?></strong>
-    spotting you, so it shows up on DXWatch and
-    the other cluster sites.
+    spotting you<?php
+    echo $relayCfg['transport'] === 'spothole'
+        ? ', for the other cluster sites.'
+        : ', so it shows up on DXWatch and the other cluster sites.'; ?>
     <?php endif; ?></p>
     <h3>&#127795; Piggies in the Wild</h3>
     <p>This table works the other way: it watches the DX cluster, the

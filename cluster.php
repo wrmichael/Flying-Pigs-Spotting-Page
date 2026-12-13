@@ -1,7 +1,8 @@
 <?php
 // ============================================================
-// DX cluster relay (telnet node, or DX Summit web spot over
-// HTTPS when hosting blocks telnet ports). One spot propagates
+// DX cluster relay (telnet node, DX Summit web spot, or the
+// Spothole API - both HTTPS, for hosting that blocks telnet
+// ports). One spot propagates
 // network-wide; DXWatch/DX Summit/HamQTH pick it up from the
 // network - we never post to each site. Spotter = club call
 // (W8PIG, fixed mode) or the member themselves (member mode,
@@ -283,14 +284,17 @@ function fpspot_cluster_no_session_detail($host, $port, $received) {
 function fpspot_cluster_setting_keys() {
     return array('enabled','test_mode','transport','host','port',
         'spotter_mode','fixed_call','password','min_interval',
-        'rate_exempt','tls_verify');
+        'rate_exempt','tls_verify','spothole_api_key',
+        'spothole_home_node','spothole_cluster_call',
+        'spothole_cluster_password');
 }
 function fpspot_cluster_config_defaults() {
     return array(
         'enabled' => (bool)FPSPOT_CLUSTER_ENABLED,
         'transport' => defined('FPSPOT_CLUSTER_TRANSPORT')
-            && FPSPOT_CLUSTER_TRANSPORT === 'dxsummit'
-            ? 'dxsummit' : 'telnet',
+            && in_array(FPSPOT_CLUSTER_TRANSPORT,
+                array('dxsummit','spothole'), true)
+            ? FPSPOT_CLUSTER_TRANSPORT : 'telnet',
         'test_mode' => (bool)FPSPOT_CLUSTER_TEST_MODE,
         'host' => trim((string)FPSPOT_CLUSTER_HOST),
         'port' => (int)FPSPOT_CLUSTER_PORT,
@@ -303,6 +307,19 @@ function fpspot_cluster_config_defaults() {
             ? (string)FPSPOT_CLUSTER_RATE_EXEMPT : '',
         'tls_verify' => defined('FPSPOT_CLUSTER_TLS_VERIFY')
             ? (bool)FPSPOT_CLUSTER_TLS_VERIFY : false,
+        // Spothole secrets: config.local.php / admin DB only,
+        // write-only in the form, never displayed or logged.
+        'spothole_api_key' => defined('FPSPOT_SPOTHOLE_API_KEY')
+            ? (string)FPSPOT_SPOTHOLE_API_KEY : '',
+        'spothole_home_node' => defined('FPSPOT_SPOTHOLE_HOME_NODE')
+            && trim((string)FPSPOT_SPOTHOLE_HOME_NODE) !== ''
+            ? trim((string)FPSPOT_SPOTHOLE_HOME_NODE)
+            : 'spothole.app:7300',
+        'spothole_cluster_call' => defined('FPSPOT_SPOTHOLE_CLUSTER_CALL')
+            ? strtoupper(trim((string)FPSPOT_SPOTHOLE_CLUSTER_CALL)) : '',
+        'spothole_cluster_password' =>
+            defined('FPSPOT_SPOTHOLE_CLUSTER_PASSWORD')
+            ? (string)FPSPOT_SPOTHOLE_CLUSTER_PASSWORD : '',
         'connect_timeout' => (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT,
         'read_timeout' => (int)FPSPOT_CLUSTER_READ_TIMEOUT,
         'source' => 'config',
@@ -351,7 +368,8 @@ function fpspot_cluster_normalise_settings($cfg) {
     foreach (array('enabled','test_mode','tls_verify') as $k)
         $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
     $cfg['transport'] = isset($cfg['transport'])
-        && $cfg['transport'] === 'dxsummit' ? 'dxsummit' : 'telnet';
+        && in_array($cfg['transport'], array('dxsummit','spothole'), true)
+        ? $cfg['transport'] : 'telnet';
     $cfg['host'] = trim((string)$cfg['host']);
     if (!fpspot_cluster_valid_host($cfg['host']))
         $cfg['host'] = $d['host'];
@@ -366,6 +384,17 @@ function fpspot_cluster_normalise_settings($cfg) {
     $cfg['password'] = (string)$cfg['password'];
     $cfg['min_interval'] = max(0, min(1440, (int)$cfg['min_interval']));
     $cfg['rate_exempt'] = fpspot_cluster_clean_exempt($cfg['rate_exempt']);
+    $cfg['spothole_api_key'] = (string)$cfg['spothole_api_key'];
+    $cfg['spothole_home_node'] = trim((string)$cfg['spothole_home_node']);
+    if ($cfg['spothole_home_node'] === ''
+        || !fpspot_spothole_valid_home_node($cfg['spothole_home_node']))
+        $cfg['spothole_home_node'] = $d['spothole_home_node'];
+    $cfg['spothole_cluster_call'] =
+        strtoupper(trim((string)$cfg['spothole_cluster_call']));
+    if (!fpspot_spothole_valid_cluster_call($cfg['spothole_cluster_call']))
+        $cfg['spothole_cluster_call'] = $d['spothole_cluster_call'];
+    $cfg['spothole_cluster_password'] =
+        (string)$cfg['spothole_cluster_password'];
     return $cfg;
 }
 // Hostname/IP, optionally ssl:// or tls:// prefixed. No spaces,
@@ -376,6 +405,32 @@ function fpspot_cluster_valid_host($host) {
     return (bool)preg_match(
         '#^(ssl://|tls://)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$#',
         $host) && strpos($host, '..') === false;
+}
+// Spothole upstream home node: host[:port] (default port 7300
+// is Spothole's; we store what the admin typed). No scheme.
+function fpspot_spothole_valid_home_node($node) {
+    $node = trim((string)$node);
+    if ($node === '') return false;
+    if (!preg_match('#^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:([0-9]{1,5}))?$#',
+            $node, $m))
+        return false;
+    if (strpos($node, '..') !== false) return false;
+    return !isset($m[3]) || ((int)$m[3] >= 1 && (int)$m[3] <= 65535);
+}
+// Spothole upstream credential callsign: blank (= derive the
+// spotter/de_call) or a callsign with optional -SSID (W8PIG-3).
+function fpspot_spothole_valid_cluster_call($call) {
+    $call = strtoupper(trim((string)$call));
+    if ($call === '') return true;
+    return (bool)preg_match(
+        '/^[A-Z0-9]{1,3}[0-9][A-Z0-9]{0,3}(-[A-Z0-9]{1,4})?$/', $call);
+}
+// Base callsign for the upstream match: strip -SSID / portable.
+function fpspot_spothole_base_call($call) {
+    $call = fpspot_normalise_callsign($call);
+    $call = preg_replace('/-[A-Z0-9]+$/', '', $call);
+    $call = preg_replace('#/.*$#', '', $call);
+    return $call;
 }
 // Comma-separated exempt callsigns -> clean "CALL,CALL" list;
 // entries that are not callsigns are dropped.
@@ -398,8 +453,8 @@ function fpspot_cluster_validate_settings($in, $current) {
     foreach (array('enabled','test_mode','tls_verify') as $k)
         $clean[$k] = !empty($in[$k]) && $in[$k] !== '0';
     $transport = isset($in['transport']) ? (string)$in['transport'] : 'telnet';
-    if (!in_array($transport, array('telnet','dxsummit'), true))
-        $errors[] = 'Transport must be telnet or dxsummit.';
+    if (!in_array($transport, array('telnet','dxsummit','spothole'), true))
+        $errors[] = 'Transport must be telnet, dxsummit or spothole.';
     else $clean['transport'] = $transport;
     $host = trim(isset($in['host']) ? (string)$in['host'] : '');
     if (!fpspot_cluster_valid_host($host))
@@ -437,6 +492,33 @@ function fpspot_cluster_validate_settings($in, $current) {
             $errors[] = 'Password must not contain control characters.';
         else $clean['password'] = (string)$in['password'];
     } // blank password field = keep current, never echoed back
+    // Spothole fields. Missing keys (older callers/tests) keep
+    // the current values; secrets are write-only like the node
+    // password: blank keeps, clear checkbox wipes, never echoed.
+    if (isset($in['spothole_home_node'])) {
+        $node = trim((string)$in['spothole_home_node']);
+        if ($node === '') $node = 'spothole.app:7300';
+        if (!fpspot_spothole_valid_home_node($node))
+            $errors[] = 'Spothole home node must be host[:port] (e.g. spothole.app:7300).';
+        else $clean['spothole_home_node'] = $node;
+    }
+    if (isset($in['spothole_cluster_call'])) {
+        $cc = strtoupper(trim((string)$in['spothole_cluster_call']));
+        if (!fpspot_spothole_valid_cluster_call($cc))
+            $errors[] = 'Spothole cluster callsign must be blank or a callsign with optional -SSID (e.g. W8PIG-3).';
+        else $clean['spothole_cluster_call'] = $cc;
+    }
+    foreach (array('spothole_api_key' => 'Spothole API key',
+                   'spothole_cluster_password' =>
+                       'Spothole cluster password') as $k => $label) {
+        if (!empty($in['clear_' . $k])) {
+            $clean[$k] = '';
+        } elseif (isset($in[$k]) && (string)$in[$k] !== '') {
+            if (preg_match('/[\x00-\x1F\x7F]/', (string)$in[$k]))
+                $errors[] = $label . ' must not contain control characters.';
+            else $clean[$k] = trim((string)$in[$k]);
+        } // blank = keep current
+    }
     return array($clean, $errors);
 }
 // Save admin settings (admin check inside, like hunt chat
@@ -720,12 +802,259 @@ function fpspot_dxsummit_test($spot, $deCall, $http = null) {
     return array('failed', 'DX Summit endpoint answered HTTP ' . $code
         . '; no spot submitted.', fpspot_sanitise_comment($resp, 200));
 }
+
+// --- Spothole API transport ----------------------------------
+// Verified from Spothole's OpenAPI 2026-12-13: POST JSON
+// {spot:{dx_call,de_call,freq (Hz),time (epoch),mode,comment,
+// activities:['QRP']}, handling:{upstream_providers:['Cluster'],
+// upstream_credentials:{Cluster:{home_node,callsign,password}}}}
+// to https://spothole.app/api/v1/spot with an X-API-Key header
+// (key issued by the server owner). 201 "OK" = accepted;
+// 401 = API key/CAPTCHA, 403 = not allowed, 422 = validation.
+// CRITICAL: upstream propagation to the cluster network needs
+// Cluster credentials - home_node host[:port] (default 7300),
+// a credential callsign (SSID allowed, base must match de_call)
+// and its password on that home node. Without them the spot
+// still lands on Spothole but does NOT reach the cluster, and
+// the log says so. That is why fixed (W8PIG) spotter mode is
+// the upstream setup: in member mode de_call changes per
+// member and can never match the W8PIG credential.
+// $http injectable for tests, same shape as DX Summit's.
+function fpspot_spothole_url() {
+    return defined('FPSPOT_SPOTHOLE_URL') && FPSPOT_SPOTHOLE_URL !== ''
+        ? (string)FPSPOT_SPOTHOLE_URL
+        : 'https://spothole.app/api/v1/spot';
+}
+function fpspot_spothole_options_url() {
+    $url = fpspot_spothole_url();
+    if (preg_match('#/spot$#', $url))
+        return preg_replace('#/spot$#', '/options', $url);
+    return rtrim($url, '/') . '/options';
+}
+// Our modes -> Spothole mode enum (CW,SSB,AM,FM,FT8,FT4,RTTY,
+// DATA,...). Anything digital/other collapses to DATA.
+function fpspot_spothole_mode($mode) {
+    $m = strtoupper(trim((string)$mode));
+    if (in_array($m, array('CW','SSB','AM','FM','FT8','FT4','RTTY'), true))
+        return $m;
+    return 'DATA'; // PSK, SSTV, DIGITAL, OTHER, unknown
+}
+// Upstream Cluster decision for this de_call. Returns
+// [included, credentialCall]. Included only when a cluster
+// password is set AND the credential base matches de_call;
+// blank credential call derives de_call itself.
+function fpspot_spothole_upstream($cfg, $deCall) {
+    $de = fpspot_normalise_callsign($deCall);
+    $cred = isset($cfg['spothole_cluster_call'])
+        && trim((string)$cfg['spothole_cluster_call']) !== ''
+        ? strtoupper(trim((string)$cfg['spothole_cluster_call'])) : $de;
+    $included = isset($cfg['spothole_cluster_password'])
+        && (string)$cfg['spothole_cluster_password'] !== ''
+        && fpspot_spothole_base_call($cred)
+            === fpspot_spothole_base_call($de);
+    return array($included, $cred);
+}
+// Returns [payload, upstreamIncluded].
+function fpspot_spothole_payload($spot, $deCall, $cfg, $now = null) {
+    $now = $now === null ? time() : (int)$now;
+    $de = fpspot_normalise_callsign($deCall);
+    list($upstream, $cred) = fpspot_spothole_upstream($cfg, $de);
+    $payload = array('spot' => array(
+        'dx_call' => fpspot_normalise_callsign($spot['callsign']),
+        'de_call' => $de,
+        'freq' => (int)round((float)$spot['freq_khz'] * 1000),
+        'time' => $now,
+        'mode' => fpspot_spothole_mode($spot['mode']),
+        'comment' => fpspot_cluster_comment($spot, 60),
+        'activities' => array('QRP'),
+    ));
+    if ($upstream) {
+        $payload['handling'] = array(
+            'upstream_providers' => array('Cluster'),
+            'upstream_credentials' => array('Cluster' => array(
+                'home_node' => trim((string)$cfg['spothole_home_node']),
+                'callsign' => $cred,
+                'password' => (string)$cfg['spothole_cluster_password'],
+            )),
+        );
+    }
+    return array($payload, $upstream);
+}
+function fpspot_spothole_headers($cfg) {
+    $headers = array(
+        'Content-Type: application/json',
+        'Accept: application/json, text/plain, */*',
+        'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club spotting page; https://fpqrp.org/spot/)',
+    );
+    if (isset($cfg['spothole_api_key'])
+        && (string)$cfg['spothole_api_key'] !== '')
+        $headers[] = 'X-API-Key: ' . (string)$cfg['spothole_api_key'];
+    return $headers;
+}
+// Secrets must never reach the relay log, even if a server
+// error body echoes them back at us.
+function fpspot_spothole_redact($text, $cfg) {
+    foreach (array('spothole_api_key','spothole_cluster_password') as $k) {
+        if (isset($cfg[$k]) && (string)$cfg[$k] !== '')
+            $text = str_replace((string)$cfg[$k], '[redacted]', (string)$text);
+    }
+    return (string)$text;
+}
+// Submit one spot. Returns [status, detail]:
+// sent|rejected|failed. Never throws, never logs secrets.
+function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
+        $http = null) {
+    if ($http === null) $http = 'fpspot_dxsummit_http'; // generic HTTPS
+    if (!isset($cfg['spothole_api_key'])
+        || (string)$cfg['spothole_api_key'] === '')
+        return array('failed', 'Spothole API key not configured - '
+            . 'set it in admin relay settings (key is issued by the '
+            . 'Spothole server owner); spot not sent.');
+    list($payload, $upstream) =
+        fpspot_spothole_payload($spot, $deCall, $cfg, $now);
+    $de = $payload['spot']['de_call'];
+    list($code, $resp, $err) = call_user_func($http, 'POST',
+        fpspot_spothole_url(), json_encode($payload),
+        fpspot_spothole_headers($cfg), 8);
+    $code = (int)$code;
+    $body = fpspot_spothole_redact((string)$resp, $cfg);
+    $err = fpspot_spothole_redact((string)$err, $cfg);
+    if ($code === 201
+        || ($code >= 200 && $code < 300
+            && strcasecmp(trim($body), 'OK') === 0)) {
+        if ($upstream)
+            return array('sent', 'Sent via Spothole as ' . $de
+                . ' (+ upstream Cluster via '
+                . trim((string)$cfg['spothole_home_node']) . ').');
+        return array('sent', 'Sent via Spothole as ' . $de
+            . '; sent to Spothole only, no upstream Cluster '
+            . "(credentials missing/mismatch \xe2\x80\x94 member mode needs "
+            . 'fixed spotter).');
+    }
+    if (in_array($code, array(401, 403, 422), true))
+        return array('rejected', 'Spothole rejected the spot as ' . $de
+            . ' (HTTP ' . $code . '): '
+            . fpspot_cluster_quote($body !== '' ? $body : '(empty body)', 160)
+            . '; spot not sent.');
+    $what = $err !== '' ? $err : ($body !== '' ? $body : '(empty body)');
+    return array('failed', 'Spothole POST failed (HTTP '
+        . ($code > 0 ? $code : '?') . '): '
+        . fpspot_cluster_quote($what, 160) . '; spot not sent.');
+}
+// Best-effort summary of a GET /options body: add_allowed,
+// spot_submit_providers (Cluster present?) and activities
+// (QRP present?), wherever they sit in the JSON. '' if the
+// body is not parseable - reachability is the real test.
+function fpspot_spothole_options_summary($resp) {
+    $data = json_decode((string)$resp, true);
+    if (!is_array($data)) return '';
+    $found = array();
+    $walk = function ($node) use (&$walk, &$found) {
+        if (!is_array($node)) return;
+        foreach ($node as $k => $v) {
+            $key = strtolower((string)$k);
+            if ($key === 'add_allowed' && !isset($found['add_allowed']))
+                $found['add_allowed'] = $v;
+            if (strpos($key, 'spot_submit_providers') !== false
+                && !isset($found['providers']))
+                $found['providers'] = $v;
+            if ($key === 'activities' && !isset($found['activities']))
+                $found['activities'] = $v;
+            if (is_array($v)) $walk($v);
+        }
+    };
+    $walk($data);
+    $notes = array();
+    if (isset($found['add_allowed']))
+        $notes[] = 'add_allowed=' . ($found['add_allowed']
+            ? 'true' : 'false (spots may be refused)');
+    foreach (array('providers' => 'spot_submit_providers',
+                   'activities' => 'activities') as $k => $label) {
+        if (!isset($found[$k])) continue;
+        $names = array();
+        $vals = is_array($found[$k]) ? $found[$k] : array($found[$k]);
+        foreach ($vals as $v) {
+            if (is_string($v)) $names[] = $v;
+            elseif (is_array($v)) {
+                foreach (array('name','id','provider','activity') as $f)
+                    if (isset($v[$f]) && is_string($v[$f])) {
+                        $names[] = $v[$f]; break;
+                    }
+            }
+        }
+        if ($names)
+            $notes[] = $label . ': '
+                . fpspot_sanitise_comment(implode(', ', $names), 80);
+    }
+    return $notes ? ' Options: ' . implode('; ', $notes) . '.' : '';
+}
+// Test-mode / Test-connection check: GET /options reachability
+// only - NO spot is ever submitted. test_ok means reachable;
+// the detail always states API-key and upstream-credential
+// presence so a missing key is obvious before going live.
+// Returns [status, detail, excerpt].
+function fpspot_spothole_test($spot, $deCall, $cfg, $http = null) {
+    if ($http === null) $http = 'fpspot_dxsummit_http';
+    $de = fpspot_normalise_callsign($deCall);
+    $keySet = isset($cfg['spothole_api_key'])
+        && (string)$cfg['spothole_api_key'] !== '';
+    list($upstream, $cred) = fpspot_spothole_upstream($cfg, $de);
+    $credNote = $upstream
+        ? 'upstream Cluster credentials set (home node '
+            . trim((string)$cfg['spothole_home_node'])
+            . ', callsign ' . $cred . ')'
+        : ((isset($cfg['spothole_cluster_password'])
+                && (string)$cfg['spothole_cluster_password'] !== '')
+            ? 'upstream Cluster credential mismatch (callsign ' . $cred
+                . ' base does not match spotter ' . $de
+                . ' - fixed spotter mode needed for upstream)'
+            : 'upstream Cluster credentials missing (no cluster '
+                . 'password set - spots would go to Spothole only)');
+    $keyNote = $keySet ? 'API key set'
+        : 'API key NOT configured (a real relay will fail until '
+            . 'the key from the Spothole server owner is saved)';
+    list($code, $resp, $err) = call_user_func($http, 'GET',
+        fpspot_spothole_options_url(), null,
+        fpspot_spothole_headers($cfg), 8);
+    $code = (int)$code;
+    $body = fpspot_spothole_redact((string)$resp, $cfg);
+    $err = fpspot_spothole_redact((string)$err, $cfg);
+    if ($err !== '' || $code === 0)
+        return array('failed', 'Spothole options endpoint unreachable: '
+            . fpspot_sanitise_comment($err !== '' ? $err
+                : 'no HTTP response', 180)
+            . '; ' . $keyNote . '; ' . $credNote
+            . '; no spot submitted.', '');
+    if ($code >= 200 && $code < 400)
+        return array('test_ok', 'Spothole options endpoint reachable '
+            . '(HTTP ' . $code . ') as ' . $de . '; ' . $keyNote
+            . '; ' . $credNote . '.'
+            . fpspot_spothole_options_summary($body)
+            . ' No spot submitted (test).',
+            fpspot_sanitise_comment($body, 200));
+    return array('failed', 'Spothole options endpoint answered HTTP '
+        . $code . ': ' . fpspot_cluster_quote(
+            $body !== '' ? $body : '(empty body)', 140)
+        . '; ' . $keyNote . '; ' . $credNote
+        . '; no spot submitted.',
+        fpspot_sanitise_comment($body, 200));
+}
+
 // Admin Test-connection: connect + login only with the given
 // (possibly unsaved) settings, no spot sent, no rate limit,
 // nothing written to the relay log. Returns [status, detail,
 // sanitisedGreeting]. Caller (admin.php) enforces admin+CSRF.
 function fpspot_cluster_test_connection($cfg, $actorCall, $http = null) {
     $cfg = fpspot_cluster_normalise_settings($cfg);
+    if ($cfg['transport'] === 'spothole') {
+        // GET /options reachability only; never posts a spot.
+        $loginCall = fpspot_cluster_login_call($cfg, $actorCall);
+        return fpspot_spothole_test(
+            array('callsign' => $actorCall, 'freq_khz' => 7030,
+                'fpn' => 0, 'mode' => 'CW', 'power_w' => null,
+                'state' => '', 'comment' => 'test'),
+            $loginCall, $cfg, $http);
+    }
     if ($cfg['transport'] === 'dxsummit') {
         // Reachability + payload check only; never posts a spot.
         $loginCall = fpspot_cluster_login_call($cfg, $actorCall);
@@ -768,7 +1097,7 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null, $http = null) {
     $command = fpspot_cluster_command($spot);
     $cfg = fpspot_cluster_settings($pdo);
     if (!$cfg['enabled']
-        || ($cfg['transport'] !== 'dxsummit'
+        || ($cfg['transport'] === 'telnet'
             && trim((string)$cfg['host']) === '')) {
         fpspot_relay_log($pdo, $spot, 'disabled', 'Cluster relay not enabled/configured.', $command, $now);
         return array('disabled', 'Spot is on the Flying Pigs page. (DX cluster relay is not switched on yet.)');
@@ -793,6 +1122,31 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null, $http = null) {
             'Spot updated on the Flying Pigs page. Cluster relay held for about '
             . $wait . ' more minute' . ($wait === 1 ? '' : 's')
             . ' (one cluster spot per ' . $minInterval . ' minutes keeps the cluster happy).');
+    }
+    if ($cfg['transport'] === 'spothole') {
+        if ($cfg['test_mode']) {
+            list($status, $detail) = fpspot_spothole_test(
+                $spot, $loginCall, $cfg, $http);
+            fpspot_relay_log($pdo, $spot, $status,
+                'Test mode: ' . $detail, $command, $now);
+            return array($status, $status === 'test_ok'
+                ? 'Spot is on the Flying Pigs page. Cluster relay is in test mode (Spothole reachable, no spot sent yet - see admin relay log for API key / upstream status).'
+                : 'Spot is on the Flying Pigs page, but the Spothole relay test failed - no spot was sent. An admin can check the relay log.');
+        }
+        list($status, $detail) = fpspot_spothole_submit(
+            $spot, $loginCall, $cfg, $now, $http);
+        fpspot_relay_log($pdo, $spot, $status, $detail, $command, $now);
+        if ($status === 'sent') {
+            $upstream = strpos($detail, 'no upstream Cluster') === false;
+            return array('sent', 'Spot sent via Spothole as ' . $loginCall
+                . ($selfSpot ? ' (self-spot under your own call)' : '')
+                . ($upstream
+                    ? ' - it should appear on DXWatch and friends shortly.'
+                    : ' (Spothole only for now - upstream cluster relay is not configured).'));
+        }
+        if ($status === 'rejected')
+            return array('rejected', 'Spot is on the Flying Pigs page, but Spothole rejected the relayed spot. An admin can check the relay log.');
+        return array('failed', 'Spot is on the Flying Pigs page, but the Spothole relay failed - no spot was sent. An admin can check the relay log.');
     }
     if ($cfg['transport'] === 'dxsummit') {
         if ($cfg['test_mode']) {

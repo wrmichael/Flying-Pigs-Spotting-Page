@@ -64,6 +64,7 @@ fpspot_def('FPSPOT_POLL_SECONDS', 30);
 // spotted station is the member.
 fpspot_def('FPSPOT_CLUSTER_ENABLED', false);
 // Relay transport: 'telnet' = DX cluster node socket (below);
+// 'spothole' = HTTPS POST to the Spothole API (below);
 // 'dxsummit' = HTTPS POST to DX Summit's web-spot endpoint
 // (dxsummit.fi), for hosting that blocks outbound telnet ports
 // (fpqrp.org blocks 7300/8000 - proven 2026-12-13). Web spots
@@ -72,8 +73,28 @@ fpspot_def('FPSPOT_CLUSTER_ENABLED', false);
 // 2026-12-13) - a courtesy note to Radio Arcala is recommended,
 // and telnet remains the fallback if ports ever open. Admins
 // can switch live on admin.php (DB overrides this constant).
-fpspot_def('FPSPOT_CLUSTER_TRANSPORT', 'telnet'); // 'telnet'|'dxsummit'
+fpspot_def('FPSPOT_CLUSTER_TRANSPORT', 'telnet'); // 'telnet'|'dxsummit'|'spothole'
 fpspot_def('FPSPOT_DXSUMMIT_URL', 'https://www.dxsummit.fi/api/v1/spots');
+// Spothole API (spothole.app, verified from its OpenAPI
+// 2026-12-13): POST JSON spot + X-API-Key header. The API key
+// is issued by the Spothole server owner (M0TRT) - request one
+// for the club page; until then the relay fails honestly with
+// 'API key not configured'. Upstream propagation to the
+// cluster network additionally needs Cluster credentials:
+// Spothole logs in to HOME_NODE (host[:port], default port
+// 7300) as CLUSTER_CALL (SSID allowed, e.g. 'W8PIG-3'; blank =
+// derive the spotter call) with CLUSTER_PASSWORD - that is
+// the password set on the home node for W8PIG. The credential
+// base must match the spotter (de_call), so upstream needs
+// FIXED spotter mode (W8PIG); member mode spots land on
+// Spothole only and the relay log says so. Secrets belong in
+// config.local.php ONLY (or the admin DB settings, which
+// override these constants) - never commit real values.
+fpspot_def('FPSPOT_SPOTHOLE_URL', 'https://spothole.app/api/v1/spot');
+fpspot_def('FPSPOT_SPOTHOLE_API_KEY', '');        // config.local.php ONLY
+fpspot_def('FPSPOT_SPOTHOLE_HOME_NODE', 'spothole.app:7300');
+fpspot_def('FPSPOT_SPOTHOLE_CLUSTER_CALL', '');   // blank = spotter call
+fpspot_def('FPSPOT_SPOTHOLE_CLUSTER_PASSWORD', ''); // config.local.php ONLY
 // Host may carry an ssl:// or tls:// prefix for TLS-wrapped
 // nodes (common on port 443, handy when hosting blocks the
 // usual telnet ports): e.g. 'ssl://dxc.example.org' + port 443.
