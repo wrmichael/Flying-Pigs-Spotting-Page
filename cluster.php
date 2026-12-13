@@ -1,6 +1,7 @@
 <?php
 // ============================================================
-// DX cluster relay (telnet). One spot to any node propagates
+// DX cluster relay (telnet node, or DX Summit web spot over
+// HTTPS when hosting blocks telnet ports). One spot propagates
 // network-wide; DXWatch/DX Summit/HamQTH pick it up from the
 // network - we never post to each site. Spotter = club call
 // (W8PIG, fixed mode) or the member themselves (member mode,
@@ -17,7 +18,7 @@ require_once __DIR__ . '/db.php';
 
 // Build the cluster comment, e.g. "FP 4286 QRP CW 5W IN CQ FP"
 // Kept to ~30 chars (classic cluster comment field).
-function fpspot_cluster_comment($spot) {
+function fpspot_cluster_comment($spot, $max = 30) {
     $parts = array();
     if ((int)$spot['fpn'] > 0) $parts[] = 'FP ' . (int)$spot['fpn'];
     $parts[] = 'QRP';
@@ -31,10 +32,10 @@ function fpspot_cluster_comment($spot) {
     $extra = fpspot_sanitise_comment(isset($spot['comment']) ? $spot['comment'] : '', 60);
     $comment = $base;
     if ($extra !== '') {
-        $room = 30 - strlen($base) - 1;
+        $room = $max - strlen($base) - 1;
         if ($room >= 4) $comment = $base . ' ' . rtrim(substr($extra, 0, $room));
     }
-    return substr($comment, 0, 30);
+    return substr($comment, 0, $max);
 }
 // "DX 7030.0 AC9HP FP 4286 QRP CW 5W IN"
 function fpspot_cluster_command($spot) {
@@ -280,12 +281,16 @@ function fpspot_cluster_no_session_detail($host, $port, $received) {
 // in this server-side DB: it is write-only in the admin form
 // (blank = keep), never displayed and never logged.
 function fpspot_cluster_setting_keys() {
-    return array('enabled','test_mode','host','port','spotter_mode',
-        'fixed_call','password','min_interval','rate_exempt','tls_verify');
+    return array('enabled','test_mode','transport','host','port',
+        'spotter_mode','fixed_call','password','min_interval',
+        'rate_exempt','tls_verify');
 }
 function fpspot_cluster_config_defaults() {
     return array(
         'enabled' => (bool)FPSPOT_CLUSTER_ENABLED,
+        'transport' => defined('FPSPOT_CLUSTER_TRANSPORT')
+            && FPSPOT_CLUSTER_TRANSPORT === 'dxsummit'
+            ? 'dxsummit' : 'telnet',
         'test_mode' => (bool)FPSPOT_CLUSTER_TEST_MODE,
         'host' => trim((string)FPSPOT_CLUSTER_HOST),
         'port' => (int)FPSPOT_CLUSTER_PORT,
@@ -345,6 +350,8 @@ function fpspot_cluster_normalise_settings($cfg) {
     $cfg = array_merge($d, is_array($cfg) ? $cfg : array());
     foreach (array('enabled','test_mode','tls_verify') as $k)
         $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
+    $cfg['transport'] = isset($cfg['transport'])
+        && $cfg['transport'] === 'dxsummit' ? 'dxsummit' : 'telnet';
     $cfg['host'] = trim((string)$cfg['host']);
     if (!fpspot_cluster_valid_host($cfg['host']))
         $cfg['host'] = $d['host'];
@@ -390,6 +397,10 @@ function fpspot_cluster_validate_settings($in, $current) {
     $clean = $current;
     foreach (array('enabled','test_mode','tls_verify') as $k)
         $clean[$k] = !empty($in[$k]) && $in[$k] !== '0';
+    $transport = isset($in['transport']) ? (string)$in['transport'] : 'telnet';
+    if (!in_array($transport, array('telnet','dxsummit'), true))
+        $errors[] = 'Transport must be telnet or dxsummit.';
+    else $clean['transport'] = $transport;
     $host = trim(isset($in['host']) ? (string)$in['host'] : '');
     if (!fpspot_cluster_valid_host($host))
         $errors[] = 'Host must be a hostname/IP, optionally with an ssl:// or tls:// prefix (no port, no spaces).';
@@ -546,12 +557,135 @@ function fpspot_cluster_open_session($cfg, $loginCall) {
         return array(null, 'failed', 'Relay error: ' . $e->getMessage(), '');
     }
 }
+
+// --- DX Summit web-spot transport ----------------------------
+// Verified from dxsummit.fi's own JS 2026-12-13: POST JSON
+// {de_call, dx_call, frequency (kHz string), info} to
+// https://www.dxsummit.fi/api/v1/spots; success = JSON
+// {"status":"ok"}, any other status is an error message.
+// Web-submitted spots propagate to the cluster network with a
+// '-@' spotter suffix. The endpoint is undocumented, so keep
+// the rate limit, identify ourselves in the User-Agent, and
+// treat any surprise response as failed/rejected, never sent.
+// $http is injectable for tests: callable($method,$url,$body,
+// $headers,$timeout) -> [httpCode, responseBody, errorString].
+function fpspot_dxsummit_url() {
+    return defined('FPSPOT_DXSUMMIT_URL') && FPSPOT_DXSUMMIT_URL !== ''
+        ? (string)FPSPOT_DXSUMMIT_URL
+        : 'https://www.dxsummit.fi/api/v1/spots';
+}
+function fpspot_dxsummit_payload($spot, $deCall) {
+    return array(
+        'de_call' => fpspot_normalise_callsign($deCall),
+        'dx_call' => fpspot_normalise_callsign($spot['callsign']),
+        'frequency' => number_format((float)$spot['freq_khz'], 1, '.', ''),
+        // DX Summit info field takes more than the classic
+        // 30-char cluster comment; cap ~60, sanitised.
+        'info' => fpspot_cluster_comment($spot, 60),
+    );
+}
+function fpspot_dxsummit_http($method, $url, $body, $headers, $timeout) {
+    $ctx = stream_context_create(array(
+        'http' => array(
+            'method' => $method,
+            'header' => implode("\r\n", $headers),
+            'content' => $body === null ? '' : $body,
+            'timeout' => max(1, (int)$timeout),
+            'ignore_errors' => true, // we read the status ourselves
+        ),
+        'ssl' => array('verify_peer' => true, 'verify_peer_name' => true),
+    ));
+    $warning = '';
+    set_error_handler(function ($no, $msg) use (&$warning) {
+        $warning = $msg; return true;
+    });
+    $resp = file_get_contents($url, false, $ctx);
+    restore_error_handler();
+    $code = 0;
+    if (isset($http_response_header[0])
+        && preg_match('#^HTTP/\S+ (\d{3})#', $http_response_header[0], $m))
+        $code = (int)$m[1];
+    if ($resp === false)
+        return array($code, '', $warning !== '' ? $warning
+            : 'HTTPS request failed (no detail from PHP)');
+    return array($code, $resp, '');
+}
+function fpspot_dxsummit_headers() {
+    return array(
+        'Content-Type: application/json',
+        'Accept: application/json',
+        'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club spotting page; https://fpqrp.org/spot/)',
+    );
+}
+// Submit one spot. Returns [status, detail]:
+// sent|rejected|failed. Never throws.
+function fpspot_dxsummit_submit($spot, $deCall, $http = null) {
+    if ($http === null) $http = 'fpspot_dxsummit_http';
+    $payload = fpspot_dxsummit_payload($spot, $deCall);
+    list($code, $resp, $err) = call_user_func($http, 'POST',
+        fpspot_dxsummit_url(), json_encode($payload),
+        fpspot_dxsummit_headers(), 8);
+    if ($err !== '' || $code === 0)
+        return array('failed', 'DX Summit HTTPS POST failed: '
+            . fpspot_sanitise_comment($err !== '' ? $err
+                : 'no HTTP response', 180) . '; spot not sent.');
+    $data = json_decode((string)$resp, true);
+    $status = is_array($data) && isset($data['status'])
+        ? (string)$data['status'] : '';
+    if ($code >= 200 && $code < 300 && $status === 'ok')
+        return array('sent', 'Sent via DX Summit (dxsummit.fi) as '
+            . $payload['de_call']
+            . ' (web spot; propagates to the cluster network).');
+    if ($status !== '' && $status !== 'ok')
+        return array('rejected', 'DX Summit rejected the spot as '
+            . $payload['de_call'] . ': '
+            . fpspot_cluster_quote($status, 160));
+    return array('failed', 'DX Summit answered HTTP ' . $code
+        . ' with no recognisable status: '
+        . fpspot_cluster_quote($resp, 160) . '; spot not sent.');
+}
+// Test-mode / Test-connection check: payload is validated and
+// the endpoint's reachability probed with a GET only - NO spot
+// is ever submitted. Returns [status, detail, excerpt].
+function fpspot_dxsummit_test($spot, $deCall, $http = null) {
+    if ($http === null) $http = 'fpspot_dxsummit_http';
+    $payload = fpspot_dxsummit_payload($spot, $deCall);
+    if (!fpspot_valid_callsign($payload['de_call'])
+        || !fpspot_valid_callsign($payload['dx_call'])
+        || (float)$payload['frequency'] <= 0)
+        return array('failed', 'DX Summit payload would be invalid ('
+            . 'de_call ' . $payload['de_call'] . ', dx_call '
+            . $payload['dx_call'] . ', frequency '
+            . $payload['frequency'] . '); no spot submitted.', '');
+    list($code, $resp, $err) = call_user_func($http, 'GET',
+        fpspot_dxsummit_url(), null, fpspot_dxsummit_headers(), 8);
+    if ($err !== '' || $code === 0)
+        return array('failed', 'DX Summit endpoint unreachable: '
+            . fpspot_sanitise_comment($err !== '' ? $err
+                : 'no HTTP response', 180) . '; no spot submitted.', '');
+    if ($code >= 200 && $code < 500)
+        return array('test_ok', 'DX Summit endpoint reachable (HTTP '
+            . $code . '), payload valid as ' . $payload['de_call']
+            . '; no spot submitted (test).',
+            fpspot_sanitise_comment($resp, 200));
+    return array('failed', 'DX Summit endpoint answered HTTP ' . $code
+        . '; no spot submitted.', fpspot_sanitise_comment($resp, 200));
+}
 // Admin Test-connection: connect + login only with the given
 // (possibly unsaved) settings, no spot sent, no rate limit,
 // nothing written to the relay log. Returns [status, detail,
 // sanitisedGreeting]. Caller (admin.php) enforces admin+CSRF.
-function fpspot_cluster_test_connection($cfg, $actorCall) {
+function fpspot_cluster_test_connection($cfg, $actorCall, $http = null) {
     $cfg = fpspot_cluster_normalise_settings($cfg);
+    if ($cfg['transport'] === 'dxsummit') {
+        // Reachability + payload check only; never posts a spot.
+        $loginCall = fpspot_cluster_login_call($cfg, $actorCall);
+        return fpspot_dxsummit_test(
+            array('callsign' => $actorCall, 'freq_khz' => 7030,
+                'fpn' => 0, 'mode' => 'CW', 'power_w' => null,
+                'state' => '', 'comment' => 'test'),
+            $loginCall, $http);
+    }
     if (trim((string)$cfg['host']) === '')
         return array('failed', 'No host set - enter a cluster host first.', '');
     $loginCall = fpspot_cluster_login_call($cfg, $actorCall);
@@ -580,11 +714,13 @@ function fpspot_cluster_test_connection($cfg, $actorCall) {
 // too); 'fixed' logs in as the fixed/club call. The relay log
 // detail always records the actual login call.
 // Never throws; local spot is already saved by caller.
-function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
+function fpspot_cluster_relay(PDO $pdo, $spot, $now = null, $http = null) {
     $now = $now === null ? time() : (int)$now;
     $command = fpspot_cluster_command($spot);
     $cfg = fpspot_cluster_settings($pdo);
-    if (!$cfg['enabled'] || trim((string)$cfg['host']) === '') {
+    if (!$cfg['enabled']
+        || ($cfg['transport'] !== 'dxsummit'
+            && trim((string)$cfg['host']) === '')) {
         fpspot_relay_log($pdo, $spot, 'disabled', 'Cluster relay not enabled/configured.', $command, $now);
         return array('disabled', 'Spot is on the Flying Pigs page. (DX cluster relay is not switched on yet.)');
     }
@@ -608,6 +744,28 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
             'Spot updated on the Flying Pigs page. Cluster relay held for about '
             . $wait . ' more minute' . ($wait === 1 ? '' : 's')
             . ' (one cluster spot per ' . $minInterval . ' minutes keeps the cluster happy).');
+    }
+    if ($cfg['transport'] === 'dxsummit') {
+        if ($cfg['test_mode']) {
+            list($status, $detail) = fpspot_dxsummit_test(
+                $spot, $loginCall, $http);
+            fpspot_relay_log($pdo, $spot, $status,
+                'Test mode: ' . $detail, $command, $now);
+            return array($status, $status === 'test_ok'
+                ? 'Spot is on the Flying Pigs page. Cluster relay is in test mode (DX Summit reachable, payload valid as '
+                    . $loginCall . ', no spot sent yet).'
+                : 'Spot is on the Flying Pigs page, but the DX Summit relay test failed - no spot was sent. An admin can check the relay log.');
+        }
+        list($status, $detail) = fpspot_dxsummit_submit(
+            $spot, $loginCall, $http);
+        fpspot_relay_log($pdo, $spot, $status, $detail, $command, $now);
+        if ($status === 'sent')
+            return array('sent', 'Spot sent via DX Summit as ' . $loginCall
+                . ($selfSpot ? ' (self-spot under your own call)' : '')
+                . ' - it should appear on DXWatch and friends shortly.');
+        if ($status === 'rejected')
+            return array('rejected', 'Spot is on the Flying Pigs page, but DX Summit rejected the relayed spot. An admin can check the relay log.');
+        return array('failed', 'Spot is on the Flying Pigs page, but the DX Summit relay failed - no spot was sent. An admin can check the relay log.');
     }
     list($sock, $status, $detail, $session) =
         fpspot_cluster_open_session($cfg, $loginCall);

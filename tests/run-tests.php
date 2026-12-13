@@ -306,6 +306,89 @@ list($stReset, , $cfg3) = fpspot_cluster_reset_settings($pdo, $wayne);
 check('reset restores config defaults', $stReset === 'saved'
     && $cfg3['source'] === 'config' && $cfg3['port'] === 17300
     && $cfg3['spotter_mode'] === 'fixed' && $cfg3['password'] === '');
+// --- DX Summit transport: mock HTTP only, never the real site ---
+$dxCalls = array();
+$dxOk = function ($m, $u, $b, $h, $t) use (&$dxCalls) {
+    $dxCalls[] = array($m, $u, $b, $h);
+    return array(200, '{"status":"ok"}', '');
+};
+list($stSave, , $cfgDx) = fpspot_cluster_save_settings($pdo, $wayne, array(
+    'enabled'=>1,'test_mode'=>0,'transport'=>'dxsummit','host'=>'','port'=>'7300',
+    'spotter_mode'=>'member','fixed_call'=>'W8PIG','password'=>'',
+    'min_interval'=>'10','rate_exempt'=>'AC9HP'));
+check('dxsummit transport saved in DB settings',
+    $stSave === 'saved' && $cfgDx['transport'] === 'dxsummit');
+$dxSpot = relay_spot($pdo, $wayne, $now + 18000);
+list($statusDx, $msgDx) = fpspot_cluster_relay($pdo, $dxSpot, $now + 18000, $dxOk);
+check('dxsummit relay sent', $statusDx === 'sent'
+    && strpos($msgDx, 'via DX Summit as AC9HP') !== false
+    && strpos($msgDx, 'self-spot') !== false);
+$dxBody = json_decode($dxCalls[0][2], true);
+check('dxsummit payload shape', $dxCalls[0][0] === 'POST'
+    && $dxBody['de_call'] === 'AC9HP' && $dxBody['dx_call'] === 'AC9HP'
+    && $dxBody['frequency'] === '7030.0'
+    && strpos($dxBody['info'], 'FP 4286 QRP CW 5W IN') === 0
+    && strlen($dxBody['info']) <= 60);
+check('dxsummit UA identifies the club page',
+    strpos(implode(' ', $dxCalls[0][3]), 'fpqrp.org') !== false);
+check('dxsummit log detail + DX command column',
+    strpos(fpspot_get_spot($pdo, $dxSpot['id'])['relay_detail'],
+        'Sent via DX Summit') !== false);
+// Rejected: status is an error message.
+$dxRej = function ($m, $u, $b, $h, $t) {
+    return array(200, '{"status":"Invalid frequency"}', '');
+};
+list($statusDx2) = fpspot_cluster_relay($pdo,
+    relay_spot($pdo, $wayne, $now + 18100), $now + 18100, $dxRej);
+check('dxsummit error status = rejected', $statusDx2 === 'rejected');
+// HTTP 500 with no status JSON = failed.
+$dx500 = function ($m, $u, $b, $h, $t) {
+    return array(500, '<html>oops</html>', '');
+};
+list($statusDx3) = fpspot_cluster_relay($pdo,
+    relay_spot($pdo, $wayne, $now + 18200), $now + 18200, $dx500);
+check('dxsummit HTTP 500 = failed', $statusDx3 === 'failed');
+// Network error / timeout = failed with real error.
+$dxDown = function ($m, $u, $b, $h, $t) {
+    return array(0, '', 'Connection timed out');
+};
+$dxDownSpot = relay_spot($pdo, $wayne, $now + 18300);
+list($statusDx4) = fpspot_cluster_relay($pdo, $dxDownSpot, $now + 18300, $dxDown);
+check('dxsummit timeout = failed, error logged', $statusDx4 === 'failed'
+    && strpos(fpspot_get_spot($pdo, $dxDownSpot['id'])['relay_detail'],
+        'timed out') !== false);
+// Test mode: GET reachability only, never a POST.
+list($stSave) = fpspot_cluster_save_settings($pdo, $wayne, array(
+    'enabled'=>1,'test_mode'=>1,'transport'=>'dxsummit','host'=>'','port'=>'7300',
+    'spotter_mode'=>'member','fixed_call'=>'W8PIG','password'=>'',
+    'min_interval'=>'10','rate_exempt'=>'AC9HP'));
+$dxCalls = array();
+$dxGet = function ($m, $u, $b, $h, $t) use (&$dxCalls) {
+    $dxCalls[] = $m;
+    return array(200, '[]', '');
+};
+list($statusDx5, $msgDx5) = fpspot_cluster_relay($pdo,
+    relay_spot($pdo, $wayne, $now + 18400), $now + 18400, $dxGet);
+check('dxsummit test mode: test_ok, GET only, no post',
+    $statusDx5 === 'test_ok' && $dxCalls === array('GET')
+    && strpos($msgDx5, 'no spot sent') !== false);
+// Test-connection button path likewise.
+$dxCalls = array();
+list($stTestDx, $detailDx) = fpspot_cluster_test_connection(
+    fpspot_cluster_settings($pdo), 'AC9HP', $dxGet);
+check('dxsummit test connection: reachable, no post',
+    $stTestDx === 'test_ok' && $dxCalls === array('GET')
+    && strpos($detailDx, 'no spot submitted') !== false);
+// Bad transport value rejected on save.
+list($stBadDx) = fpspot_cluster_save_settings($pdo, $wayne, array(
+    'enabled'=>1,'test_mode'=>1,'transport'=>'carrier-pigeon','host'=>'',
+    'port'=>'7300','spotter_mode'=>'member','fixed_call'=>'W8PIG',
+    'password'=>'','min_interval'=>'10','rate_exempt'=>'AC9HP'));
+check('invalid transport rejected', $stBadDx === 'invalid');
+fpspot_cluster_reset_settings($pdo, $wayne);
+check('reset clears dxsummit transport to config telnet',
+    fpspot_cluster_settings($pdo)['transport'] === 'telnet');
+
 
 // CSRF
 $tok = fpspot_csrf_token();

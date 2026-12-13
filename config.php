@@ -60,6 +60,17 @@ fpspot_def('FPSPOT_POLL_SECONDS', 30);
 // network. Spotter shows as the login callsign (W8PIG),
 // spotted station is the member.
 fpspot_def('FPSPOT_CLUSTER_ENABLED', false);
+// Relay transport: 'telnet' = DX cluster node socket (below);
+// 'dxsummit' = HTTPS POST to DX Summit's web-spot endpoint
+// (dxsummit.fi), for hosting that blocks outbound telnet ports
+// (fpqrp.org blocks 7300/8000 - proven 2026-12-13). Web spots
+// propagate to the cluster network with a '-@' spotter suffix.
+// Endpoint is undocumented (read from dxsummit.fi's own JS
+// 2026-12-13) - a courtesy note to Radio Arcala is recommended,
+// and telnet remains the fallback if ports ever open. Admins
+// can switch live on admin.php (DB overrides this constant).
+fpspot_def('FPSPOT_CLUSTER_TRANSPORT', 'telnet'); // 'telnet'|'dxsummit'
+fpspot_def('FPSPOT_DXSUMMIT_URL', 'https://www.dxsummit.fi/api/v1/spots');
 // Host may carry an ssl:// or tls:// prefix for TLS-wrapped
 // nodes (common on port 443, handy when hosting blocks the
 // usual telnet ports): e.g. 'ssl://dxc.example.org' + port 443.

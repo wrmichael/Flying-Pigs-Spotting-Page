@@ -124,8 +124,10 @@ specific mode (FT8) beats a generic cluster mode (FT8/FT4).
 
 ## Cluster relay
 
-When a member spots (or QSYs), the server relays **one** spot by
-telnet to a configured DX cluster node:
+When a member spots (or QSYs), the server relays **one** spot to
+the DX cluster network — by telnet to a configured node, or via
+DX Summit's web-spot endpoint over HTTPS (see DX Summit
+transport below):
 
 ```
 DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP
@@ -177,7 +179,8 @@ Safety rails, all deliberate:
 ### Admin relay settings (spot/admin.php) — no file edits needed
 
 Admins manage the relay live on **spot/admin.php → DX cluster relay
-settings**: enabled on/off, test mode on/off, host (plain, or
+settings**: enabled on/off, test mode on/off, **transport**
+(telnet / DX Summit), host (plain, or
 `ssl://`/`tls://` prefixed), port, **spotter mode**, fixed callsign,
 node password (write-only — blank keeps it, never displayed or
 logged), rate-limit minutes, rate-exempt callsigns, TLS verify.
@@ -204,21 +207,56 @@ rate limit, and shows the node's greeting/rejection verbatim
 (sanitised). In member mode it logs in as the admin testing. Use
 it to probe candidate nodes/ports quickly.
 
-**Wayne's intended setup (2026-12-13):** spotter mode **member**,
-host `dxc.funkerportal.de`. Which port works from the club hosting
-is the open question — a manual PuTTY login to that host (plain
-telnet, presumably port 7300) accepted AC9HP and refused W8PIG,
-but server outbound 7300 is untested and shared hosting often
-blocks it; plain 443 connected earlier but was never verified
-(it may be a TLS/HTTPS endpoint). So with Test connection, try in
-order: `dxc.funkerportal.de` port **7300** (plain), then port
-**443** (plain), then `ssl://dxc.funkerportal.de` port **443**.
-Whichever returns `test_ok` with a real greeting is the one to
-save — then enable, keep test mode on for one self-spot, check
-the relay log, turn test mode off, spot once for real and confirm
-it on DXWatch (that also proves the node propagates outward).
-Once self-spotting works, the team can decide whether to also
-pursue opening outbound ports / a club-call node.
+**Wayne's intended setup (2026-12-13, updated):** transport
+**DX Summit**, spotter mode **member**, enabled, test mode on
+first (see DX Summit transport below). Telnet was ruled out
+that day: hosting blocks 7300/8000 outbound, FunkerPortal
+refuses W8PIG, its 443 is nginx, and 8080 nodes refuse. Once
+self-spotting via DX Summit is proven on DXWatch, the team can
+decide whether to also pursue opening outbound ports / a
+club-call node, and clear the AC9HP rate-limit exemption.
+
+### DX Summit transport (HTTPS) — when telnet ports are blocked
+
+Club hosting blocks outbound telnet (7300 and 8000 both
+"Network is unreachable" from fpqrp.org, proven 2026-12-13;
+the one listed 443 node turned out to be nginx). So the relay
+has a second **transport**, chosen in admin relay settings
+(or `FPSPOT_CLUSTER_TRANSPORT` in config.local.php as the
+default):
+
+- **telnet** — DX cluster node socket, host/port/password/TLS
+  fields as above. The fallback if ports ever open.
+- **dxsummit** — HTTPS POST of JSON
+  `{de_call, dx_call, frequency, info}` to
+  `https://www.dxsummit.fi/api/v1/spots` (endpoint verified
+  from dxsummit.fi's own JS 2026-12-13; success is
+  `{"status":"ok"}`, any other status is quoted in the relay
+  log as `rejected`). Web-submitted spots propagate to the
+  cluster network with a `-@` spotter suffix, so they show on
+  DXWatch and friends. `de_call` follows spotter mode
+  (member = self-spot under your own call, fixed = W8PIG);
+  `info` is the usual `FP nnnn QRP mode power state` comment,
+  capped ~60 chars. Requests identify the club page in the
+  User-Agent. Same enabled/test-mode/rate-limit/exempt gates;
+  test mode and Test connection only validate the payload and
+  probe reachability with a GET — **no spot is submitted**.
+
+**Setup:** spot/admin.php → Transport **DX Summit web spot**,
+spotter mode **member**, relay enabled, test mode **on** →
+Test connection (expect `test_ok`, endpoint reachable) →
+self-spot once (log should say test mode, no spot sent) →
+test mode **off** → spot once for real and confirm it on
+DXWatch (proves propagation). Then clear the AC9HP
+rate-limit exemption.
+
+Caveats: the DX Summit endpoint is **undocumented** — it can
+change or start refusing automated posts without notice, in
+which case the log will say so honestly and telnet (if ports
+open) is the fallback. A short courtesy note to Radio Arcala
+(OH8X, who run DX Summit) explaining the club page, member
+self-spots and the 1-per-10-minutes rate limit is recommended
+before relying on it.
 
 ### Before enabling the relay — checklist for Wayne/Jim
 
@@ -331,7 +369,7 @@ api.php          JSON Sty + Wild lists (polled)
 admin.php        admin spots + relay log
 config.php       configuration (config.local.php overrides, unshipped)
 db.php           database, session/SSO, spot logic
-cluster.php      DX cluster telnet relay (outbound)
+cluster.php      DX cluster relay: telnet node + DX Summit HTTPS
 external.php     HamQTH cluster/RBN + PSK Reporter inbound (Wild)
 poll.php         optional cron poller for inbound accumulation
 install.php      one-time setup - DELETE after running

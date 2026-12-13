@@ -36,6 +36,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'enabled' => isset($_POST['enabled']) ? 1 : 0,
                 'test_mode' => isset($_POST['test_mode']) ? 1 : 0,
                 'tls_verify' => isset($_POST['tls_verify']) ? 1 : 0,
+                'transport' => isset($_POST['transport'])
+                    ? $_POST['transport'] : 'telnet',
                 'host' => isset($_POST['host']) ? $_POST['host'] : '',
                 'port' => isset($_POST['port']) ? $_POST['port'] : '',
                 'spotter_mode' => isset($_POST['spotter_mode'])
@@ -95,11 +97,13 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
   <h1>Spotting Page Admin</h1>
   <p class="tagline">Cluster relay: <?php
     echo $relay['enabled']
-        ? 'enabled, ' . fpspot_h($relay['host']) . ':' . (int)$relay['port']
+        ? 'enabled, ' . ($relay['transport'] === 'dxsummit'
+              ? 'via DX Summit web spot (HTTPS)'
+              : fpspot_h($relay['host']) . ':' . (int)$relay['port'])
           . ' as ' . ($relay['spotter_mode'] === 'member'
               ? 'each member (self-spot)'
               : fpspot_h($relay['fixed_call']))
-          . ($relay['test_mode'] ? ' (TEST MODE - login only, no spots sent)' : '')
+          . ($relay['test_mode'] ? ' (TEST MODE - no spots sent)' : '')
         : 'disabled (enable in relay settings below)'; ?>
     &middot; settings source: <?php echo fpspot_h($relay['source']); ?></p>
 </div></header>
@@ -119,7 +123,7 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
   <div class="spot-row"><strong>Test connection:
     <?php echo fpspot_h($testResult[0]); ?></strong> -
     <?php echo fpspot_h($testResult[1]); ?>
-    <?php if ($testResult[2] !== ''): ?><br>Node said:
+    <?php if ($testResult[2] !== ''): ?><br>Reply:
     <code><?php echo fpspot_h($testResult[2]); ?></code><?php endif; ?>
   </div>
   <?php endif; ?>
@@ -130,14 +134,22 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       Relay enabled</label>
     <label class="check"><input type="checkbox" name="test_mode" value="1"
       <?php echo $relayForm['test_mode'] ? 'checked' : ''; ?>>
-      Test mode (connect + log in only, send NO spot)</label>
-    <label>Cluster host
+      Test mode (check only, send NO spot)</label>
+    <label>Transport
+      <select name="transport" id="relay-transport">
+        <option value="dxsummit"<?php echo $relayForm['transport'] === 'dxsummit' ? ' selected' : ''; ?>>DX Summit web spot (HTTPS - works when hosting blocks telnet)</option>
+        <option value="telnet"<?php echo $relayForm['transport'] === 'telnet' ? ' selected' : ''; ?>>Telnet DX cluster node (host/port below)</option>
+      </select>
+      <span class="fineprint">DX Summit spots propagate to the
+      cluster network (spotter shows with a -@ suffix). Host, port,
+      password and TLS fields below apply to telnet only.</span></label>
+    <label class="telnet-field">Cluster host
       <input name="host" maxlength="120"
         value="<?php echo fpspot_h($relayForm['host']); ?>"
         placeholder="dxc.funkerportal.de or ssl://dxc.example.org">
       <span class="fineprint">Plain host = plain telnet.
       <code>ssl://</code>/<code>tls://</code> prefix = TLS-wrapped node.</span></label>
-    <label>Port
+    <label class="telnet-field">Port
       <input type="number" name="port" min="1" max="65535"
         value="<?php echo (int)$relayForm['port']; ?>"></label>
     <label>Spotter mode
@@ -152,12 +164,12 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       <input name="fixed_call" maxlength="12"
         value="<?php echo fpspot_h($relayForm['fixed_call']); ?>">
       <span class="fineprint">Used only in fixed mode.</span></label>
-    <label>Node password
+    <label class="telnet-field">Node password
       <input type="password" name="password" value="" autocomplete="new-password"
         placeholder="<?php echo $relay['password'] !== '' ? '(set - blank keeps it)' : '(none set)'; ?>">
       <span class="fineprint">Write-only: never displayed or logged.
       Blank keeps the current password.</span></label>
-    <label class="check"><input type="checkbox" name="clear_password" value="1">
+    <label class="check telnet-field"><input type="checkbox" name="clear_password" value="1">
       Clear saved password</label>
     <label>Rate limit (minutes between relays per member)
       <input type="number" name="min_interval" min="0" max="1440"
@@ -166,15 +178,16 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       <input name="rate_exempt" maxlength="120"
         value="<?php echo fpspot_h($relayForm['rate_exempt']); ?>"
       ><span class="fineprint">Debugging aid - clear once the relay is proven.</span></label>
-    <label class="check"><input type="checkbox" name="tls_verify" value="1"
+    <label class="check telnet-field"><input type="checkbox" name="tls_verify" value="1"
       <?php echo $relayForm['tls_verify'] ? 'checked' : ''; ?>>
       Verify TLS certificate (ssl:// hosts; off allows self-signed node certs)</label>
     <div>
       <button type="submit" name="action" value="relay_save" class="primary">Save relay settings</button>
       <button type="submit" name="action" value="relay_test">Test connection</button>
       <span class="fineprint">Test uses the values above, saved or not:
-      connect + log in only, no spot sent, no rate limit. In member
-      mode it logs in as you.</span>
+      telnet = connect + log in only; DX Summit = endpoint
+      reachability + payload check. No spot sent, no rate limit.
+      In member mode it acts as you.</span>
     </div>
   </form>
   <form method="post" class="inline">
@@ -261,5 +274,21 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
     <?php endforeach; ?>
   </table>
 </section>
+<script>
+// Grey out telnet-only fields when DX Summit transport is chosen.
+(function () {
+  var sel = document.getElementById('relay-transport');
+  if (!sel) return;
+  function apply() {
+    var dx = sel.value === 'dxsummit';
+    document.querySelectorAll('.telnet-field').forEach(function (el) {
+      // Opacity only: disabling inputs would drop them from
+      // the POST and break validation of the saved values.
+      el.style.opacity = dx ? '0.45' : '';
+    });
+  }
+  sel.addEventListener('change', apply); apply();
+})();
+</script>
 </body>
 </html>

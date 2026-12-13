@@ -237,13 +237,15 @@ $shared = fpspot_is_shared();
     Your spot shows here for the other piggies. (The DX cluster
     relay is not switched on right now.)
     <?php elseif ($relayCfg['spotter_mode'] === 'member'): ?>
-    Your spot is also relayed to the DX cluster network under
+    Your spot is also relayed to the DX cluster network<?php
+    echo $relayCfg['transport'] === 'dxsummit' ? ' via DX Summit' : ''; ?> under
     <strong>your own callsign</strong> - a self-spot - so it shows
     up on DXWatch and the other cluster sites. Heads-up: some
     contests ban self-spotting, so if you are contesting, check
     the rules before spotting yourself here.
     <?php else: ?>
-    Your spot is also relayed to the DX cluster network as
+    Your spot is also relayed to the DX cluster network<?php
+    echo $relayCfg['transport'] === 'dxsummit' ? ' via DX Summit' : ''; ?> as
     <strong><?php echo fpspot_h($relayCfg['fixed_call']); ?></strong>
     spotting you, so it shows up on DXWatch and
     the other cluster sites.
