@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
 // Flying Pigs Spotting Page tests. CLI: php tests/run-tests.php
 // Uses a temp standalone DB and a LOCAL mock cluster only -
 // never connects to a real cluster node.

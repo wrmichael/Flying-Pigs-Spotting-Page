@@ -1,4 +1,5 @@
 <?php
+if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
 // Local mock DX cluster node for tests ONLY. Never a real node.
 // Usage: php mock-cluster.php <port> <mode> <logfile>
 // Modes: ok | password | reject | hang | garbage | noecho | notregistered
