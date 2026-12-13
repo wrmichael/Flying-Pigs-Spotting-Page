@@ -131,8 +131,9 @@ telnet to a configured DX cluster node:
 DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP
 ```
 
-The spotter shows as the club callsign (**W8PIG** by default); the
-spotted station is the member. Posting once to any node propagates
+The spotter shows as the club callsign (**W8PIG**, fixed mode) or
+as the member themselves (member mode, a self-spot - see Admin
+relay settings below); the spotted station is the member. Posting once to any node propagates
 across the whole cluster network — aggregators like DXWatch pick it up
 from the network. You do **not** post to each website, and there is no
 API key for DXWatch to get.
@@ -140,7 +141,7 @@ API key for DXWatch to get.
 Safety rails, all deliberate:
 
 - **Ships disabled.** Nothing is sent anywhere until an admin enables
-  it in `config.local.php` (below).
+  it on `admin.php` (or in `config.local.php` as the default).
 - **Test mode first.** With test mode on, the relay connects and logs
   in but sends **no spot**, and tells the member exactly that. (Some
   nodes accept a `DXTEST` command; many don't, so this app never
@@ -172,6 +173,52 @@ Safety rails, all deliberate:
 - **Comments are sanitised** (newlines/control characters stripped) at
   save time and again when the cluster command is built, so a comment
   can't inject extra telnet commands.
+
+### Admin relay settings (spot/admin.php) — no file edits needed
+
+Admins manage the relay live on **spot/admin.php → DX cluster relay
+settings**: enabled on/off, test mode on/off, host (plain, or
+`ssl://`/`tls://` prefixed), port, **spotter mode**, fixed callsign,
+node password (write-only — blank keeps it, never displayed or
+logged), rate-limit minutes, rate-exempt callsigns, TLS verify.
+Saved settings live in the `spot_cluster_settings` table in the
+shared database and **override** the `FPSPOT_CLUSTER_*` constants;
+the config file values remain the fallback/defaults, and
+**Reset to config defaults** deletes the saved rows. Pork Hunt /
+Flying Pig Chase "Spot 'em" reads the same table (its admin page
+shows the effective settings read-only), so one edit covers both.
+
+**Spotter mode:** *fixed* logs in as the club call (W8PIG) for
+every spot; *member* logs in as the member spotting — a self-spot
+under their own call (Javelina likewise), and in Pork Hunt the
+hunter spotting another piggie logs in as themselves. Member mode
+exists because some nodes reject club calls while accepting
+members (FunkerPortal refused W8PIG as "invalid" on 2026-12-13
+but accepted AC9HP). Members are told it is a self-spot, including
+the caution that some contests ban self-spotting. The relay log
+detail always records the actual login call.
+
+**Test connection** button: tries the host/port/mode currently in
+the form — saved or not — connect + log in only, no spot sent, no
+rate limit, and shows the node's greeting/rejection verbatim
+(sanitised). In member mode it logs in as the admin testing. Use
+it to probe candidate nodes/ports quickly.
+
+**Wayne's intended setup (2026-12-13):** spotter mode **member**,
+host `dxc.funkerportal.de`. Which port works from the club hosting
+is the open question — a manual PuTTY login to that host (plain
+telnet, presumably port 7300) accepted AC9HP and refused W8PIG,
+but server outbound 7300 is untested and shared hosting often
+blocks it; plain 443 connected earlier but was never verified
+(it may be a TLS/HTTPS endpoint). So with Test connection, try in
+order: `dxc.funkerportal.de` port **7300** (plain), then port
+**443** (plain), then `ssl://dxc.funkerportal.de` port **443**.
+Whichever returns `test_ok` with a real greeting is the one to
+save — then enable, keep test mode on for one self-spot, check
+the relay log, turn test mode off, spot once for real and confirm
+it on DXWatch (that also proves the node propagates outward).
+Once self-spotting works, the team can decide whether to also
+pursue opening outbound ports / a club-call node.
 
 ### Before enabling the relay — checklist for Wayne/Jim
 

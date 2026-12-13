@@ -237,6 +237,76 @@ check('no evidence: HTTP 403', !fpspot_cluster_session_evidence("HTTP/1.1 403 Fo
 check('no evidence: silence', !fpspot_cluster_session_evidence(''));
 check('no evidence: binary garbage', !fpspot_cluster_session_evidence("\x16\x03\x01\x00\x2a\x02\x00\x00\x26\x03\x03\x9f\x8a\x77\x01\xfe"));
 
+
+// --- Admin relay settings: DB overrides config, member mode ---
+$cfg0 = fpspot_cluster_settings($pdo);
+check('settings default from config', $cfg0['source'] === 'config'
+    && $cfg0['spotter_mode'] === 'fixed' && $cfg0['fixed_call'] === 'W8PIG');
+list($stSave, $msgSave) = fpspot_cluster_save_settings($pdo, $jav, array(
+    'enabled'=>1,'test_mode'=>0,'host'=>'127.0.0.1','port'=>'17301',
+    'spotter_mode'=>'member','fixed_call'=>'W8PIG','password'=>'',
+    'min_interval'=>'10','rate_exempt'=>'AC9HP'));
+check('settings save forbidden for non-admin', $stSave === 'forbidden');
+list($stSave, $msgSave, $cfg1) = fpspot_cluster_save_settings($pdo, $wayne, array(
+    'enabled'=>1,'test_mode'=>0,'host'=>'127.0.0.1','port'=>'17301',
+    'spotter_mode'=>'member','fixed_call'=>'W8PIG',
+    'password'=>'s3cret-test','min_interval'=>'10','rate_exempt'=>'AC9HP'));
+check('settings saved by admin', $stSave === 'saved');
+check('DB settings override config (port/mode/source)',
+    $cfg1['port'] === 17301 && $cfg1['spotter_mode'] === 'member'
+    && $cfg1['source'] === 'admin (DB)');
+check('save message never contains password',
+    strpos($msgSave, 's3cret-test') === false);
+// Member mode: login is the member, on the DB-chosen port.
+list($proc, $log) = start_mock('ok', 17301, $tmp);
+$memberSpot = relay_spot($pdo, $wayne, $now + 14400);
+list($statusM, $msgM) = fpspot_cluster_relay($pdo, $memberSpot, $now + 14400);
+proc_close($proc);
+$logText = file_exists($log) ? file_get_contents($log) : '';
+check('member mode relay sent via DB port', $statusM === 'sent');
+check('member mode login is member call', strpos($logText, 'GOT: AC9HP') !== false);
+check('member mode toast says self-spot', strpos($msgM, 'self-spot') !== false);
+check('relay log detail records login call, not password',
+    strpos(fpspot_get_spot($pdo, $memberSpot['id'])['relay_detail'], 'as AC9HP') !== false
+    && strpos(fpspot_get_spot($pdo, $memberSpot['id'])['relay_detail'], 's3cret-test') === false);
+// Blank password on re-save keeps the stored one.
+list($stSave, , $cfg2) = fpspot_cluster_save_settings($pdo, $wayne, array(
+    'enabled'=>1,'test_mode'=>0,'host'=>'127.0.0.1','port'=>'17301',
+    'spotter_mode'=>'fixed','fixed_call'=>'W8PIG','password'=>'',
+    'min_interval'=>'10','rate_exempt'=>'AC9HP'));
+check('blank password keeps stored password', $cfg2['password'] === 's3cret-test');
+check('fixed mode login call', fpspot_cluster_login_call($cfg2, 'AC9HP') === 'W8PIG');
+// Validation: bad host/port/call/mode rejected, nothing saved.
+list($stBad, $msgBad) = fpspot_cluster_save_settings($pdo, $wayne, array(
+    'enabled'=>1,'test_mode'=>0,'host'=>'bad host;rm','port'=>'99999',
+    'spotter_mode'=>'bogus','fixed_call'=>'not a call','password'=>'',
+    'min_interval'=>'10','rate_exempt'=>'AC9HP, NOPE!'));
+check('invalid settings rejected', $stBad === 'invalid' && $msgBad !== '');
+check('invalid save left settings untouched',
+    fpspot_cluster_settings($pdo)['port'] === 17301);
+check('host validation: ssl prefix ok',
+    fpspot_cluster_valid_host('ssl://dxc.funkerportal.de'));
+check('host validation: port in host rejected',
+    !fpspot_cluster_valid_host('dxc.example.org:7300'));
+// Test connection with unsaved values: login only, no DX sent.
+list($proc, $log) = start_mock('ok', 17302, $tmp);
+list($stTest, $detailTest, $greetTest) = fpspot_cluster_test_connection(
+    array_merge(fpspot_cluster_settings($pdo),
+        array('host'=>'127.0.0.1','port'=>17302,'spotter_mode'=>'member')),
+    'AC9HP');
+proc_close($proc);
+$logText = file_exists($log) ? file_get_contents($log) : '';
+check('test connection ok + greeting returned',
+    $stTest === 'test_ok' && strpos($greetTest, 'Welcome') !== false);
+check('test connection sent no spot',
+    strpos($logText, 'GOT: AC9HP') !== false
+    && strpos($logText, 'GOT: DX ') === false);
+// Reset returns to config defaults.
+list($stReset, , $cfg3) = fpspot_cluster_reset_settings($pdo, $wayne);
+check('reset restores config defaults', $stReset === 'saved'
+    && $cfg3['source'] === 'config' && $cfg3['port'] === 17300
+    && $cfg3['spotter_mode'] === 'fixed' && $cfg3['password'] === '');
+
 // CSRF
 $tok = fpspot_csrf_token();
 check('csrf token verifies', fpspot_csrf_ok($tok));

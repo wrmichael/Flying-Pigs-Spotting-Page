@@ -3,7 +3,11 @@
 // DX cluster relay (telnet). One spot to any node propagates
 // network-wide; DXWatch/DX Summit/HamQTH pick it up from the
 // network - we never post to each site. Spotter = club call
-// (W8PIG by default), spotted station = the member.
+// (W8PIG, fixed mode) or the member themselves (member mode,
+// a self-spot), spotted station = the member. Relay settings
+// are admin-editable on admin.php (spot_cluster_settings table,
+// shared DB) and override the config constants, which remain
+// the fallback/defaults.
 //
 // Safety: disabled by default, test mode = login only, short
 // timeouts, failures never block the local spot, per-member
@@ -88,12 +92,12 @@ function fpspot_cluster_tls_context_options($host, $verify = null) {
 // 2026-12-13). On failure returns false and sets $errDetail
 // to a non-empty, human-readable reason (warning text and/or
 // openssl_error_string() drained), never a bare "(0)".
-function fpspot_cluster_connect($host, $port, $timeout, &$errDetail) {
+function fpspot_cluster_connect($host, $port, $timeout, &$errDetail, $verify = null) {
     $errDetail = '';
     $errno = 0; $errstr = '';
     if (preg_match('#^(ssl|tls)://#i', (string)$host)) {
         $ctx = stream_context_create(
-            fpspot_cluster_tls_context_options($host));
+            fpspot_cluster_tls_context_options($host, $verify));
         $warning = '';
         set_error_handler(function ($no, $msg) use (&$warning) {
             $warning = $msg; return true;
@@ -265,6 +269,304 @@ function fpspot_cluster_no_session_detail($host, $port, $received) {
         . ' (no cluster greeting): ' . fpspot_cluster_quote($received)
         . ' - ' . $tlsHint . '; spot not sent.';
 }
+
+// --- Admin-editable relay settings ---------------------------
+// Stored in spot_cluster_settings (key/value, lazily created on
+// first save) in the shared was.sqlite, so Pork Hunt reads the
+// same rows and the two pages cannot drift. DB values override
+// the FPSPOT_CLUSTER_* constants; constants (config.local.php
+// first) are the fallback/defaults, and admin 'reset' deletes
+// the DB rows to return to them. The password row lives only
+// in this server-side DB: it is write-only in the admin form
+// (blank = keep), never displayed and never logged.
+function fpspot_cluster_setting_keys() {
+    return array('enabled','test_mode','host','port','spotter_mode',
+        'fixed_call','password','min_interval','rate_exempt','tls_verify');
+}
+function fpspot_cluster_config_defaults() {
+    return array(
+        'enabled' => (bool)FPSPOT_CLUSTER_ENABLED,
+        'test_mode' => (bool)FPSPOT_CLUSTER_TEST_MODE,
+        'host' => trim((string)FPSPOT_CLUSTER_HOST),
+        'port' => (int)FPSPOT_CLUSTER_PORT,
+        'spotter_mode' => defined('FPSPOT_CLUSTER_SPOTTER_MODE')
+            && FPSPOT_CLUSTER_SPOTTER_MODE === 'member' ? 'member' : 'fixed',
+        'fixed_call' => fpspot_normalise_callsign(FPSPOT_CLUSTER_CALL),
+        'password' => (string)FPSPOT_CLUSTER_PASSWORD,
+        'min_interval' => (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN,
+        'rate_exempt' => defined('FPSPOT_CLUSTER_RATE_EXEMPT')
+            ? (string)FPSPOT_CLUSTER_RATE_EXEMPT : '',
+        'tls_verify' => defined('FPSPOT_CLUSTER_TLS_VERIFY')
+            ? (bool)FPSPOT_CLUSTER_TLS_VERIFY : false,
+        'connect_timeout' => (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT,
+        'read_timeout' => (int)FPSPOT_CLUSTER_READ_TIMEOUT,
+        'source' => 'config',
+    );
+}
+function fpspot_cluster_table_exists(PDO $pdo) {
+    try {
+        $s = $pdo->prepare("SELECT 1 FROM sqlite_master
+            WHERE type='table' AND name='spot_cluster_settings'");
+        $s->execute();
+        return (bool)$s->fetch();
+    } catch (Exception $e) { return false; }
+}
+function fpspot_cluster_ensure_settings_table(PDO $pdo) {
+    $pdo->exec("CREATE TABLE IF NOT EXISTS spot_cluster_settings (
+        key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        updated_by TEXT NOT NULL DEFAULT '')");
+}
+// Effective settings: config defaults, DB rows on top. Reading
+// never creates the table (page views stay read-only); a
+// missing table simply means 'all config defaults'.
+function fpspot_cluster_settings(PDO $pdo) {
+    $cfg = fpspot_cluster_config_defaults();
+    if (!fpspot_cluster_table_exists($pdo)) return $cfg;
+    try {
+        $rows = $pdo->query("SELECT key,value FROM spot_cluster_settings")
+            ->fetchAll();
+    } catch (Exception $e) { return $cfg; }
+    $overrode = false;
+    foreach ($rows as $r) {
+        if (!in_array($r['key'], fpspot_cluster_setting_keys(), true))
+            continue;
+        $cfg[$r['key']] = $r['value'];
+        $overrode = true;
+    }
+    if ($overrode) $cfg['source'] = 'admin (DB)';
+    return fpspot_cluster_normalise_settings($cfg);
+}
+// Coerce a settings array to safe types/ranges (used for DB
+// reads and admin saves alike; invalid pieces fall back to
+// config defaults rather than breaking the relay).
+function fpspot_cluster_normalise_settings($cfg) {
+    $d = fpspot_cluster_config_defaults();
+    $cfg = array_merge($d, is_array($cfg) ? $cfg : array());
+    foreach (array('enabled','test_mode','tls_verify') as $k)
+        $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
+    $cfg['host'] = trim((string)$cfg['host']);
+    if (!fpspot_cluster_valid_host($cfg['host']))
+        $cfg['host'] = $d['host'];
+    $cfg['port'] = (int)$cfg['port'];
+    if ($cfg['port'] < 1 || $cfg['port'] > 65535)
+        $cfg['port'] = $d['port'];
+    $cfg['spotter_mode'] = $cfg['spotter_mode'] === 'member'
+        ? 'member' : 'fixed';
+    $cfg['fixed_call'] = fpspot_normalise_callsign($cfg['fixed_call']);
+    if (!fpspot_valid_callsign($cfg['fixed_call']))
+        $cfg['fixed_call'] = $d['fixed_call'];
+    $cfg['password'] = (string)$cfg['password'];
+    $cfg['min_interval'] = max(0, min(1440, (int)$cfg['min_interval']));
+    $cfg['rate_exempt'] = fpspot_cluster_clean_exempt($cfg['rate_exempt']);
+    return $cfg;
+}
+// Hostname/IP, optionally ssl:// or tls:// prefixed. No spaces,
+// slashes, ports or shell/telnet metacharacters.
+function fpspot_cluster_valid_host($host) {
+    $host = trim((string)$host);
+    if ($host === '') return true; // blank = relay unconfigured
+    return (bool)preg_match(
+        '#^(ssl://|tls://)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$#',
+        $host) && strpos($host, '..') === false;
+}
+// Comma-separated exempt callsigns -> clean "CALL,CALL" list;
+// entries that are not callsigns are dropped.
+function fpspot_cluster_clean_exempt($list) {
+    $out = array();
+    foreach (explode(',', (string)$list) as $entry) {
+        $c = fpspot_normalise_callsign($entry);
+        if ($c !== '' && fpspot_valid_callsign($c)
+            && !in_array($c, $out, true)) $out[] = $c;
+    }
+    return implode(',', $out);
+}
+// Validate admin form input against current effective settings.
+// Returns [cleanSettings, errors[]]. Password: blank keeps the
+// current one; 'clear_password' wipes it. The password value
+// itself is never put in an error message.
+function fpspot_cluster_validate_settings($in, $current) {
+    $errors = array();
+    $clean = $current;
+    foreach (array('enabled','test_mode','tls_verify') as $k)
+        $clean[$k] = !empty($in[$k]) && $in[$k] !== '0';
+    $host = trim(isset($in['host']) ? (string)$in['host'] : '');
+    if (!fpspot_cluster_valid_host($host))
+        $errors[] = 'Host must be a hostname/IP, optionally with an ssl:// or tls:// prefix (no port, no spaces).';
+    else $clean['host'] = $host;
+    $port = isset($in['port']) ? trim((string)$in['port']) : '';
+    if (!preg_match('/^\d+$/', $port) || (int)$port < 1 || (int)$port > 65535)
+        $errors[] = 'Port must be a number from 1 to 65535.';
+    else $clean['port'] = (int)$port;
+    $mode = isset($in['spotter_mode']) ? (string)$in['spotter_mode'] : '';
+    if (!in_array($mode, array('member','fixed'), true))
+        $errors[] = 'Spotter mode must be member or fixed.';
+    else $clean['spotter_mode'] = $mode;
+    $fixed = fpspot_normalise_callsign(
+        isset($in['fixed_call']) ? $in['fixed_call'] : '');
+    if (!fpspot_valid_callsign($fixed))
+        $errors[] = 'Fixed spotter callsign does not look like a valid callsign.';
+    else $clean['fixed_call'] = $fixed;
+    $mins = isset($in['min_interval']) ? trim((string)$in['min_interval']) : '';
+    if (!preg_match('/^\d+$/', $mins) || (int)$mins > 1440)
+        $errors[] = 'Rate-limit minutes must be a number from 0 to 1440.';
+    else $clean['min_interval'] = (int)$mins;
+    $exemptRaw = isset($in['rate_exempt']) ? (string)$in['rate_exempt'] : '';
+    $clean['rate_exempt'] = fpspot_cluster_clean_exempt($exemptRaw);
+    foreach (explode(',', $exemptRaw) as $entry) {
+        $c = fpspot_normalise_callsign($entry);
+        if ($c !== '' && !fpspot_valid_callsign($c))
+            $errors[] = 'Rate-exempt entry "' . $c . '" is not a valid callsign.';
+    }
+    if (!empty($in['clear_password'])) {
+        $clean['password'] = '';
+    } elseif (isset($in['password']) && (string)$in['password'] !== '') {
+        // No newlines/control chars: it goes out on a telnet line.
+        if (preg_match('/[\x00-\x1F\x7F]/', (string)$in['password']))
+            $errors[] = 'Password must not contain control characters.';
+        else $clean['password'] = (string)$in['password'];
+    } // blank password field = keep current, never echoed back
+    return array($clean, $errors);
+}
+// Save admin settings (admin check inside, like hunt chat
+// settings). Returns [status, message, effectiveSettings].
+function fpspot_cluster_save_settings(PDO $pdo, $user, $in, $now = null) {
+    if (!$user) return array('logged_out', 'Log in first.',
+        fpspot_cluster_settings($pdo));
+    if (!fpspot_is_admin($pdo, $user))
+        return array('forbidden', 'Admins only.',
+            fpspot_cluster_settings($pdo));
+    $now = $now === null ? time() : (int)$now;
+    list($clean, $errors) = fpspot_cluster_validate_settings(
+        $in, fpspot_cluster_settings($pdo));
+    if ($errors)
+        return array('invalid', implode(' ', $errors),
+            fpspot_cluster_settings($pdo));
+    try {
+        fpspot_cluster_ensure_settings_table($pdo);
+        $stmt = $pdo->prepare("INSERT INTO spot_cluster_settings
+            (key,value,updated_at,updated_by) VALUES (:k,:v,:now,:by)
+            ON CONFLICT(key) DO UPDATE SET value=:v,
+            updated_at=:now, updated_by=:by");
+        foreach (fpspot_cluster_setting_keys() as $k) {
+            $v = is_bool($clean[$k]) ? ($clean[$k] ? '1' : '0')
+                : (string)$clean[$k];
+            $stmt->execute(array(':k' => $k, ':v' => $v,
+                ':now' => $now, ':by' => $user['call']));
+        }
+    } catch (Exception $e) {
+        return array('error', 'Settings could not be saved (read-only DB?).',
+            fpspot_cluster_settings($pdo));
+    }
+    return array('saved', 'Cluster relay settings saved - they apply '
+        . 'immediately to spot and hunt/chase.',
+        fpspot_cluster_settings($pdo));
+}
+// Delete DB rows: effective settings return to config defaults.
+function fpspot_cluster_reset_settings(PDO $pdo, $user) {
+    if (!$user) return array('logged_out', 'Log in first.',
+        fpspot_cluster_settings($pdo));
+    if (!fpspot_is_admin($pdo, $user))
+        return array('forbidden', 'Admins only.',
+            fpspot_cluster_settings($pdo));
+    try {
+        if (fpspot_cluster_table_exists($pdo))
+            $pdo->exec("DELETE FROM spot_cluster_settings");
+    } catch (Exception $e) {
+        return array('error', 'Settings could not be reset.',
+            fpspot_cluster_settings($pdo));
+    }
+    return array('saved', 'Cluster relay settings reset to config defaults.',
+        fpspot_cluster_settings($pdo));
+}
+// Who logs in to the node for this actor under these settings?
+function fpspot_cluster_login_call($cfg, $actorCall) {
+    return $cfg['spotter_mode'] === 'member'
+        ? fpspot_normalise_callsign($actorCall)
+        : fpspot_normalise_callsign($cfg['fixed_call']);
+}
+
+// Connect + log in, with hardened session verification.
+// Returns [sockOrNull, status, detail, sessionText] where
+// status is 'ok' (verified session, sock open), 'failed' or
+// 'rejected' (sock closed). Shared by the relay and the admin
+// Test-connection button so both judge a node identically.
+function fpspot_cluster_open_session($cfg, $loginCall) {
+    $host = trim((string)$cfg['host']);
+    $port = (int)$cfg['port'];
+    $errDetail = '';
+    $sock = fpspot_cluster_connect($host, $port,
+        (int)$cfg['connect_timeout'], $errDetail,
+        !empty($cfg['tls_verify']));
+    if (!$sock) {
+        return array(null, 'failed',
+            'Connect to ' . $host . ':' . $port . ' failed: ' . $errDetail,
+            '');
+    }
+    stream_set_blocking($sock, false);
+    $readSecs = max(1, (int)$cfg['read_timeout']);
+    try {
+        // Greeting / login prompt variants: "login:", "callsign:",
+        // "Please enter your callsign", a welcome banner, or a
+        // node prompt. Some nodes say nothing until they get a
+        // callsign, so we send it even without a greeting - but
+        // success requires recognisable cluster text.
+        $greeting = fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_greeting_stop());
+        if (!fpspot_cluster_session_evidence($greeting))
+            $greeting .= fpspot_cluster_read_session($sock, microtime(true) + 1, fpspot_cluster_greeting_stop());
+        fwrite($sock, $loginCall . "\r\n");
+        $after = fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_after_login_stop());
+        if ((string)$cfg['password'] !== '' && stripos($after, 'password') !== false) {
+            fwrite($sock, (string)$cfg['password'] . "\r\n");
+            $after .= fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_after_login_stop());
+        }
+        $session = $greeting . $after;
+        if (!fpspot_cluster_session_evidence($session)) {
+            @fwrite($sock, "bye\r\n");
+            fclose($sock);
+            return array(null, 'failed',
+                fpspot_cluster_no_session_detail($host, $port, $session),
+                $session);
+        }
+        // FunkerPortal answers a refused club call with
+        // "[ERROR] This Callsign is invalid, please try again:"
+        // - 'invalid' + 'callsign' in either order counts.
+        if (preg_match('/\b(not registered|login failed|access denied|invalid callsign|unknown callsign|callsign is invalid|invalid.*callsign)\b/i', $after)) {
+            @fwrite($sock, "bye\r\n");
+            fclose($sock);
+            return array(null, 'rejected',
+                'Node refused login ' . $loginCall . ' at ' . $host . ':' . $port
+                . ': ' . fpspot_cluster_quote($after), $session);
+        }
+        return array($sock, 'ok',
+            'Verified cluster session, logged in as ' . $loginCall
+            . ' at ' . $host . ':' . $port . '.', $session);
+    } catch (Exception $e) {
+        @fclose($sock);
+        return array(null, 'failed', 'Relay error: ' . $e->getMessage(), '');
+    }
+}
+// Admin Test-connection: connect + login only with the given
+// (possibly unsaved) settings, no spot sent, no rate limit,
+// nothing written to the relay log. Returns [status, detail,
+// sanitisedGreeting]. Caller (admin.php) enforces admin+CSRF.
+function fpspot_cluster_test_connection($cfg, $actorCall) {
+    $cfg = fpspot_cluster_normalise_settings($cfg);
+    if (trim((string)$cfg['host']) === '')
+        return array('failed', 'No host set - enter a cluster host first.', '');
+    $loginCall = fpspot_cluster_login_call($cfg, $actorCall);
+    if (!fpspot_valid_callsign($loginCall))
+        return array('failed', 'Login callsign "' . $loginCall
+            . '" is not a valid callsign.', '');
+    list($sock, $status, $detail, $session) =
+        fpspot_cluster_open_session($cfg, $loginCall);
+    if ($sock) { @fwrite($sock, "bye\r\n"); fclose($sock); }
+    $greeting = fpspot_sanitise_comment($session, 400);
+    if ($status === 'ok')
+        $detail .= ' No spot was sent (test connection).';
+    return array($status === 'ok' ? 'test_ok' : $status,
+        $detail, $greeting);
+}
 // Relay one spot. Returns [status, memberFacingMessage] where
 // status is one of: disabled, rate_limited, test_ok, sent,
 // rejected, failed. test_ok/sent require a verified cluster
@@ -272,16 +574,30 @@ function fpspot_cluster_no_session_detail($host, $port, $received) {
 // TLS-garbage endpoint logs failed, never success. The host
 // may carry an ssl:// or tls:// prefix for TLS-wrapped nodes
 // (common on port 443); see fpspot_cluster_connect().
+// Settings come from fpspot_cluster_settings(): admin DB rows
+// override config constants. Spotter mode 'member' logs in as
+// the spotting member (self-spot; Javelina use their own call
+// too); 'fixed' logs in as the fixed/club call. The relay log
+// detail always records the actual login call.
 // Never throws; local spot is already saved by caller.
 function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
     $now = $now === null ? time() : (int)$now;
     $command = fpspot_cluster_command($spot);
-    if (!FPSPOT_CLUSTER_ENABLED || trim((string)FPSPOT_CLUSTER_HOST) === '') {
+    $cfg = fpspot_cluster_settings($pdo);
+    if (!$cfg['enabled'] || trim((string)$cfg['host']) === '') {
         fpspot_relay_log($pdo, $spot, 'disabled', 'Cluster relay not enabled/configured.', $command, $now);
         return array('disabled', 'Spot is on the Flying Pigs page. (DX cluster relay is not switched on yet.)');
     }
-    $minInterval = (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN;
-    $since = fpspot_cluster_rate_exempt($spot['callsign'])
+    $loginCall = fpspot_cluster_login_call($cfg, $spot['callsign']);
+    $selfSpot = $cfg['spotter_mode'] === 'member';
+    if (!fpspot_valid_callsign($loginCall)) {
+        fpspot_relay_log($pdo, $spot, 'failed',
+            'Login callsign "' . $loginCall . '" is not valid; spot not sent.',
+            $command, $now);
+        return array('failed', 'Spot is on the Flying Pigs page, but the DX cluster relay login callsign is not valid. An admin can check the relay settings.');
+    }
+    $minInterval = (int)$cfg['min_interval'];
+    $since = fpspot_cluster_rate_exempt($spot['callsign'], $cfg['rate_exempt'])
         ? null : fpspot_relay_minutes_since($pdo, $spot['callsign'], $now);
     if ($since !== null && $since < $minInterval) {
         $wait = (int)ceil($minInterval - $since);
@@ -293,61 +609,25 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
             . $wait . ' more minute' . ($wait === 1 ? '' : 's')
             . ' (one cluster spot per ' . $minInterval . ' minutes keeps the cluster happy).');
     }
-    $host = trim((string)FPSPOT_CLUSTER_HOST);
-    $port = (int)FPSPOT_CLUSTER_PORT;
-    $loginCall = fpspot_normalise_callsign(FPSPOT_CLUSTER_CALL);
-    $password = (string)FPSPOT_CLUSTER_PASSWORD;
-    $errDetail = '';
-    $sock = fpspot_cluster_connect($host, $port,
-        (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT, $errDetail);
+    list($sock, $status, $detail, $session) =
+        fpspot_cluster_open_session($cfg, $loginCall);
     if (!$sock) {
-        $detail = 'Connect to ' . $host . ':' . $port . ' failed: ' . $errDetail;
-        fpspot_relay_log($pdo, $spot, 'failed', $detail, $command, $now);
-        return array('failed', 'Spot is on the Flying Pigs page, but the DX cluster relay failed to connect. An admin can check the relay log.');
-    }
-    stream_set_blocking($sock, false);
-    $readSecs = max(1, (int)FPSPOT_CLUSTER_READ_TIMEOUT);
-    try {
-        // Greeting / login prompt variants: "login:", "callsign:",
-        // "Please enter your callsign", a welcome banner, or a
-        // node prompt. Some nodes say nothing until they get a
-        // callsign, so we send it even without a greeting - but
-        // success below requires recognisable cluster text.
-        $greeting = fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_greeting_stop());
-        if (!fpspot_cluster_session_evidence($greeting))
-            $greeting .= fpspot_cluster_read_session($sock, microtime(true) + 1, fpspot_cluster_greeting_stop());
-        fwrite($sock, $loginCall . "\r\n");
-        $after = fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_after_login_stop());
-        if ($password !== '' && stripos($after, 'password') !== false) {
-            fwrite($sock, $password . "\r\n");
-            $after .= fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_after_login_stop());
-        }
-        $session = $greeting . $after;
-        if (!fpspot_cluster_session_evidence($session)) {
-            @fwrite($sock, "bye\r\n");
-            fclose($sock);
-            fpspot_relay_log($pdo, $spot, 'failed',
-                fpspot_cluster_no_session_detail($host, $port, $session),
-                $command, $now);
-            return array('failed', 'Spot is on the Flying Pigs page, but the DX cluster relay could not verify a cluster session at '
-                . $host . ':' . $port . ' - no spot was sent. An admin can check the relay log.');
-        }
-        if (preg_match('/\b(not registered|login failed|access denied|invalid callsign|unknown callsign)\b/i', $after)) {
-            @fwrite($sock, "bye\r\n");
-            fclose($sock);
-            fpspot_relay_log($pdo, $spot, 'rejected',
-                'Node refused login ' . $loginCall . ' at ' . $host . ':' . $port
-                . ': ' . fpspot_cluster_quote($after), $command, $now);
+        fpspot_relay_log($pdo, $spot, $status, $detail, $command, $now);
+        if ($status === 'rejected')
             return array('rejected', 'Spot is on the Flying Pigs page, but the DX cluster node refused the '
                 . $loginCall . ' login - no spot was sent. An admin can check the relay log.');
-        }
-        if (FPSPOT_CLUSTER_TEST_MODE) {
+        return array('failed', 'Spot is on the Flying Pigs page, but the DX cluster relay could not verify a cluster session at '
+            . $cfg['host'] . ':' . $cfg['port'] . ' - no spot was sent. An admin can check the relay log.');
+    }
+    try {
+        if ($cfg['test_mode']) {
             @fwrite($sock, "bye\r\n");
             fclose($sock);
             fpspot_relay_log($pdo, $spot, 'test_ok',
-                'Test mode: verified cluster session, logged in as ' . $loginCall . ' at ' . $host . ':' . $port . '; no spot sent.',
+                'Test mode: verified cluster session, logged in as ' . $loginCall . ' at ' . $cfg['host'] . ':' . $cfg['port'] . '; no spot sent.',
                 $command, $now);
-            return array('test_ok', 'Spot is on the Flying Pigs page. Cluster relay is in test mode (cluster session verified, no spot sent to the cluster yet).');
+            return array('test_ok', 'Spot is on the Flying Pigs page. Cluster relay is in test mode (cluster session verified as '
+                . $loginCall . ', no spot sent to the cluster yet).');
         }
         fwrite($sock, $command . "\r\n");
         $echo = fpspot_cluster_read_echo($sock,
@@ -357,12 +637,12 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
         fclose($sock);
         if (fpspot_cluster_echo_error($echo)) {
             fpspot_relay_log($pdo, $spot, 'rejected',
-                'Node rejected the spot via ' . $host . ':' . $port . ' as '
+                'Node rejected the spot via ' . $cfg['host'] . ':' . $cfg['port'] . ' as '
                 . $loginCall . ': ' . fpspot_cluster_quote($echo, 160),
                 $command, $now);
             return array('rejected', 'Spot is on the Flying Pigs page, but the DX cluster node rejected the relayed spot. An admin can check the relay log.');
         }
-        $detail = 'Sent via ' . $host . ':' . $port . ' as ' . $loginCall
+        $detail = 'Sent via ' . $cfg['host'] . ':' . $cfg['port'] . ' as ' . $loginCall
             . ' (verified cluster session'
             . (fpspot_cluster_echo_is_spot($echo,
                     fpspot_normalise_callsign($spot['callsign']),
@@ -371,6 +651,7 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
                 : ', no echo received).');
         fpspot_relay_log($pdo, $spot, 'sent', $detail, $command, $now);
         return array('sent', 'Spot sent to the DX cluster as ' . $loginCall
+            . ($selfSpot ? ' (self-spot under your own call)' : '')
             . ' - it should appear on DXWatch and friends shortly.');
     } catch (Exception $e) {
         @fclose($sock);

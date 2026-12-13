@@ -68,7 +68,16 @@ fpspot_def('FPSPOT_CLUSTER_ENABLED', false);
 // endpoint logs 'failed' with a hint, never false success.
 fpspot_def('FPSPOT_CLUSTER_HOST', '');        // e.g. 'dxc.example.org' or 'ssl://dxc.example.org'
 fpspot_def('FPSPOT_CLUSTER_PORT', 7300);
-fpspot_def('FPSPOT_CLUSTER_CALL', 'W8PIG');   // login / spotter call
+fpspot_def('FPSPOT_CLUSTER_CALL', 'W8PIG');   // login / spotter call (fixed mode)
+// Spotter mode: 'fixed' = log in as FPSPOT_CLUSTER_CALL (club
+// call W8PIG) for every spot; 'member' = log in as the member
+// spotting (a self-spot on the cluster - some nodes reject club
+// calls, e.g. FunkerPortal 2026-12-13, but accept members).
+// Admins can change this and every relay setting below live on
+// admin.php (stored in spot_cluster_settings in the DB, which
+// overrides these constants); config.local.php values remain
+// the fallback/defaults and 'reset' returns to them.
+fpspot_def('FPSPOT_CLUSTER_SPOTTER_MODE', 'fixed'); // 'fixed'|'member'
 fpspot_def('FPSPOT_CLUSTER_PASSWORD', '');    // config.local.php ONLY
 // Test mode: connect + log in only, send NO spot. Safest way
 // to check connectivity/credentials. (Some nodes accept a

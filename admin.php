@@ -12,14 +12,71 @@ if (!$user || !fpspot_is_admin($pdo, $user)) {
        . '<a href="index.php">Back to the spotting page</a> (log in there first).</p>';
     exit;
 }
-$notice = '';
-if ($_SERVER['REQUEST_METHOD'] === 'POST'
-    && fpspot_csrf_ok(isset($_POST['csrf']) ? $_POST['csrf'] : '')
-    && isset($_POST['action']) && $_POST['action'] === 'remove') {
-    $stmt = $pdo->prepare("UPDATE spots SET ended_at = :now WHERE id = :id AND ended_at IS NULL");
-    $stmt->execute(array(':now' => time(), ':id' => (int)$_POST['id']));
-    $notice = $stmt->rowCount() ? 'Spot removed.' : 'That spot was already gone.';
+$notice = ''; $error = ''; $testResult = null;
+// Relay settings form values: start from effective settings;
+// after a test/save attempt, show what was submitted (except
+// the password, which is never echoed back).
+$relayForm = fpspot_cluster_settings($pdo);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!fpspot_csrf_ok(isset($_POST['csrf']) ? $_POST['csrf'] : '')) {
+        $error = 'Form expired - try again.';
+    } elseif (isset($_POST['action']) && $_POST['action'] === 'remove') {
+        $stmt = $pdo->prepare("UPDATE spots SET ended_at = :now WHERE id = :id AND ended_at IS NULL");
+        $stmt->execute(array(':now' => time(), ':id' => (int)$_POST['id']));
+        $notice = $stmt->rowCount() ? 'Spot removed.' : 'That spot was already gone.';
+    } elseif (isset($_POST['action'])
+        && in_array($_POST['action'],
+            array('relay_save','relay_test','relay_reset'), true)) {
+        if ($_POST['action'] === 'relay_reset') {
+            list($st, $msg, $relayForm) =
+                fpspot_cluster_reset_settings($pdo, $user);
+            if ($st === 'saved') $notice = $msg; else $error = $msg;
+        } else {
+            $in = array(
+                'enabled' => isset($_POST['enabled']) ? 1 : 0,
+                'test_mode' => isset($_POST['test_mode']) ? 1 : 0,
+                'tls_verify' => isset($_POST['tls_verify']) ? 1 : 0,
+                'host' => isset($_POST['host']) ? $_POST['host'] : '',
+                'port' => isset($_POST['port']) ? $_POST['port'] : '',
+                'spotter_mode' => isset($_POST['spotter_mode'])
+                    ? $_POST['spotter_mode'] : '',
+                'fixed_call' => isset($_POST['fixed_call'])
+                    ? $_POST['fixed_call'] : '',
+                'password' => isset($_POST['password'])
+                    ? (string)$_POST['password'] : '',
+                'clear_password' => isset($_POST['clear_password']) ? 1 : 0,
+                'min_interval' => isset($_POST['min_interval'])
+                    ? $_POST['min_interval'] : '',
+                'rate_exempt' => isset($_POST['rate_exempt'])
+                    ? $_POST['rate_exempt'] : '',
+            );
+            if ($_POST['action'] === 'relay_save') {
+                list($st, $msg, $relayForm) =
+                    fpspot_cluster_save_settings($pdo, $user, $in);
+                if ($st === 'saved') $notice = $msg; else $error = $msg;
+                if ($st !== 'saved') {
+                    // Re-show submitted values (password excluded).
+                    list($relayForm) = fpspot_cluster_validate_settings(
+                        $in, fpspot_cluster_settings($pdo));
+                }
+            } else { // relay_test: unsaved form values, no spot
+                list($clean, $errs) = fpspot_cluster_validate_settings(
+                    $in, fpspot_cluster_settings($pdo));
+                $relayForm = $clean;
+                if ($errs) {
+                    $error = implode(' ', $errs);
+                } else {
+                    // Test ignores enabled/test_mode/rate limit;
+                    // login call follows the chosen spotter mode
+                    // (member = you, the admin testing).
+                    $testResult = fpspot_cluster_test_connection(
+                        $clean, $user['call']);
+                }
+            }
+        }
+    }
 }
+$relay = fpspot_cluster_settings($pdo);
 $csrf = fpspot_csrf_token();
 $now = time();
 $active = fpspot_active_spots($pdo, '', $now);
@@ -37,14 +94,95 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
 <header class="banner"><div>
   <h1>Spotting Page Admin</h1>
   <p class="tagline">Cluster relay: <?php
-    echo FPSPOT_CLUSTER_ENABLED
-        ? 'enabled, ' . fpspot_h(FPSPOT_CLUSTER_HOST) . ':' . (int)FPSPOT_CLUSTER_PORT
-          . ' as ' . fpspot_h(FPSPOT_CLUSTER_CALL)
-          . (FPSPOT_CLUSTER_TEST_MODE ? ' (TEST MODE - login only, no spots sent)' : '')
-        : 'disabled (see README to enable)'; ?></p>
+    echo $relay['enabled']
+        ? 'enabled, ' . fpspot_h($relay['host']) . ':' . (int)$relay['port']
+          . ' as ' . ($relay['spotter_mode'] === 'member'
+              ? 'each member (self-spot)'
+              : fpspot_h($relay['fixed_call']))
+          . ($relay['test_mode'] ? ' (TEST MODE - login only, no spots sent)' : '')
+        : 'disabled (enable in relay settings below)'; ?>
+    &middot; settings source: <?php echo fpspot_h($relay['source']); ?></p>
 </div></header>
 <?php if ($notice !== ''): ?><p class="notice"><?php echo fpspot_h($notice); ?></p><?php endif; ?>
+<?php if ($error !== ''): ?><p class="error"><?php echo fpspot_h($error); ?></p><?php endif; ?>
 <p><a href="index.php">&larr; Spotting page</a></p>
+
+
+<section class="panel">
+  <h2>DX cluster relay settings</h2>
+  <p class="fineprint">Saved settings live in the shared database
+  (<code>spot_cluster_settings</code>) and override
+  <code>config.local.php</code>; Pork Hunt / Flying Pig Chase
+  &ldquo;Spot &rsquo;em&rdquo; uses the same settings. Reset returns
+  to the config-file defaults. Changes apply immediately.</p>
+  <?php if ($testResult): ?>
+  <div class="spot-row"><strong>Test connection:
+    <?php echo fpspot_h($testResult[0]); ?></strong> -
+    <?php echo fpspot_h($testResult[1]); ?>
+    <?php if ($testResult[2] !== ''): ?><br>Node said:
+    <code><?php echo fpspot_h($testResult[2]); ?></code><?php endif; ?>
+  </div>
+  <?php endif; ?>
+  <form method="post" class="grid">
+    <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
+    <label class="check"><input type="checkbox" name="enabled" value="1"
+      <?php echo $relayForm['enabled'] ? 'checked' : ''; ?>>
+      Relay enabled</label>
+    <label class="check"><input type="checkbox" name="test_mode" value="1"
+      <?php echo $relayForm['test_mode'] ? 'checked' : ''; ?>>
+      Test mode (connect + log in only, send NO spot)</label>
+    <label>Cluster host
+      <input name="host" maxlength="120"
+        value="<?php echo fpspot_h($relayForm['host']); ?>"
+        placeholder="dxc.funkerportal.de or ssl://dxc.example.org">
+      <span class="fineprint">Plain host = plain telnet.
+      <code>ssl://</code>/<code>tls://</code> prefix = TLS-wrapped node.</span></label>
+    <label>Port
+      <input type="number" name="port" min="1" max="65535"
+        value="<?php echo (int)$relayForm['port']; ?>"></label>
+    <label>Spotter mode
+      <select name="spotter_mode">
+        <option value="member"<?php echo $relayForm['spotter_mode'] === 'member' ? ' selected' : ''; ?>>Member (each piggie self-spots under their own call)</option>
+        <option value="fixed"<?php echo $relayForm['spotter_mode'] === 'fixed' ? ' selected' : ''; ?>>Fixed callsign (club call spots everyone)</option>
+      </select>
+      <span class="fineprint">Member mode: some nodes reject club
+      calls but accept members. It is a self-spot on the cluster -
+      members are told, incl. the contest self-spotting caution.</span></label>
+    <label>Fixed spotter callsign
+      <input name="fixed_call" maxlength="12"
+        value="<?php echo fpspot_h($relayForm['fixed_call']); ?>">
+      <span class="fineprint">Used only in fixed mode.</span></label>
+    <label>Node password
+      <input type="password" name="password" value="" autocomplete="new-password"
+        placeholder="<?php echo $relay['password'] !== '' ? '(set - blank keeps it)' : '(none set)'; ?>">
+      <span class="fineprint">Write-only: never displayed or logged.
+      Blank keeps the current password.</span></label>
+    <label class="check"><input type="checkbox" name="clear_password" value="1">
+      Clear saved password</label>
+    <label>Rate limit (minutes between relays per member)
+      <input type="number" name="min_interval" min="0" max="1440"
+        value="<?php echo (int)$relayForm['min_interval']; ?>"></label>
+    <label>Rate-exempt callsigns (comma-separated)
+      <input name="rate_exempt" maxlength="120"
+        value="<?php echo fpspot_h($relayForm['rate_exempt']); ?>"
+      ><span class="fineprint">Debugging aid - clear once the relay is proven.</span></label>
+    <label class="check"><input type="checkbox" name="tls_verify" value="1"
+      <?php echo $relayForm['tls_verify'] ? 'checked' : ''; ?>>
+      Verify TLS certificate (ssl:// hosts; off allows self-signed node certs)</label>
+    <div>
+      <button type="submit" name="action" value="relay_save" class="primary">Save relay settings</button>
+      <button type="submit" name="action" value="relay_test">Test connection</button>
+      <span class="fineprint">Test uses the values above, saved or not:
+      connect + log in only, no spot sent, no rate limit. In member
+      mode it logs in as you.</span>
+    </div>
+  </form>
+  <form method="post" class="inline">
+    <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
+    <button type="submit" name="action" value="relay_reset" class="danger">Reset to config defaults</button>
+    <span class="fineprint">Deletes the saved DB settings; config.local.php values take over again.</span>
+  </form>
+</section>
 
 <section class="panel">
   <h2>Inbound feeds (Piggies in the Wild)</h2>

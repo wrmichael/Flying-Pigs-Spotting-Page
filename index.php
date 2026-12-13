@@ -232,9 +232,22 @@ $shared = fpspot_is_shared();
     awards and chat), enter your frequency, mode and power, and pick how
     long you'll be there - 5 to 60 minutes. You stay on the list until
     the time runs out, you QSY by spotting again, or you hit QRT.
+    <?php $relayCfg = fpspot_cluster_settings($pdo); ?>
+    <?php if (!$relayCfg['enabled']): ?>
+    Your spot shows here for the other piggies. (The DX cluster
+    relay is not switched on right now.)
+    <?php elseif ($relayCfg['spotter_mode'] === 'member'): ?>
+    Your spot is also relayed to the DX cluster network under
+    <strong>your own callsign</strong> - a self-spot - so it shows
+    up on DXWatch and the other cluster sites. Heads-up: some
+    contests ban self-spotting, so if you are contesting, check
+    the rules before spotting yourself here.
+    <?php else: ?>
     Your spot is also relayed to the DX cluster network as
-    <strong>W8PIG</strong> spotting you, so it shows up on DXWatch and
-    the other cluster sites.</p>
+    <strong><?php echo fpspot_h($relayCfg['fixed_call']); ?></strong>
+    spotting you, so it shows up on DXWatch and
+    the other cluster sites.
+    <?php endif; ?></p>
     <h3>&#127795; Piggies in the Wild</h3>
     <p>This table works the other way: it watches the DX cluster, the
     RBN skimmers, and PSK Reporter (for FT8/FT4 piggies) for Flying
@@ -242,7 +255,7 @@ $shared = fpspot_is_shared();
     here - with who heard them, and how long ago. The search box
     and the band and mode chips filter both tables.</p>
     <p class="splash-fine">QRP power, honest frequencies, and one cluster
-    spot per <?php echo (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN; ?> minutes
+    spot per <?php echo (int)$relayCfg['min_interval']; ?> minutes
     keep everybody happy. You can reopen this any time with the
     <strong>About&nbsp;?</strong> button.</p>
     <button type="button" id="splash-close" class="primary splash-btn">Got it - show me the piggies</button>
