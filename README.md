@@ -282,16 +282,25 @@ before relying on it.
 **Spothole** (spothole.app) is a documented API alternative to the
 undocumented DX Summit endpoint — verified from its OpenAPI
 2026-12-13. Transport **Spothole API (HTTPS, upstream to cluster)**
-POSTs JSON to `https://spothole.app/api/v1/spot` with an
+POSTs JSON to `https://spothole.app/api/v3/spot` with an
 `X-API-Key` header: the spot (`dx_call`, `de_call`, `freq` in Hz,
 `time` as epoch seconds, `mode` — CW/SSB/FT8/FT4/RTTY pass through,
 other digital modes map to `DATA` — the usual
 `FP -nnnn QRP mode power state` comment capped ~60 chars, and
 `activities: ['QRP']`). `201 OK` is success; 401 (API key/CAPTCHA),
 403 (not allowed) and 422 (validation) log `rejected` with the
-response quoted; anything else logs `failed`. Same
+response quoted; anything else logs `failed`. The relay-log
+detail includes the full JSON payload sent (cluster password
+redacted; the API key is a header, never in the payload),
+truncated at ~500 chars. **Use `/api/v3`, not `/api/v1`** — the
+v1 compatibility handler wraps the request body as
+`{"spot": body}`, so our nested `{spot, handling}` payload
+arrives as `spot.spot` and Spothole reports every required
+field missing (422, seen live 2026-12-13). If config.local.php
+overrides `FPSPOT_SPOTHOLE_URL` with the old v1 URL, update or
+remove that line. Same
 enabled/test-mode/rate-limit/exempt gates as the other transports;
-test mode and Test connection only `GET /api/v1/options` for
+test mode and Test connection only `GET /api/v3/options` for
 reachability (plus `add_allowed` / provider / activity notes when
 parseable) and report API-key and upstream-credential status —
 **no spot is submitted**.

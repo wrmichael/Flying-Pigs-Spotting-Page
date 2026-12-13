@@ -76,7 +76,9 @@ fpspot_def('FPSPOT_CLUSTER_ENABLED', false);
 fpspot_def('FPSPOT_CLUSTER_TRANSPORT', 'telnet'); // 'telnet'|'dxsummit'|'spothole'
 fpspot_def('FPSPOT_DXSUMMIT_URL', 'https://www.dxsummit.fi/api/v1/spots');
 // Spothole API (spothole.app, verified from its OpenAPI
-// 2026-12-13): POST JSON spot + X-API-Key header. The API key
+// 2026-12-13): POST JSON spot + X-API-Key header to the
+// /api/v3 endpoint (v1 wraps the body as {"spot": body} and
+// breaks our nested payload - live 422; do not use v1). The API key
 // is issued by the Spothole server owner (M0TRT) - request one
 // for the club page; until then the relay fails honestly with
 // 'API key not configured'. Upstream propagation to the
@@ -90,7 +92,7 @@ fpspot_def('FPSPOT_DXSUMMIT_URL', 'https://www.dxsummit.fi/api/v1/spots');
 // Spothole only and the relay log says so. Secrets belong in
 // config.local.php ONLY (or the admin DB settings, which
 // override these constants) - never commit real values.
-fpspot_def('FPSPOT_SPOTHOLE_URL', 'https://spothole.app/api/v1/spot');
+fpspot_def('FPSPOT_SPOTHOLE_URL', 'https://spothole.app/api/v3/spot');
 fpspot_def('FPSPOT_SPOTHOLE_API_KEY', '');        // config.local.php ONLY
 fpspot_def('FPSPOT_SPOTHOLE_HOME_NODE', 'spothole.app:7300');
 fpspot_def('FPSPOT_SPOTHOLE_CLUSTER_CALL', '');   // blank = spotter call

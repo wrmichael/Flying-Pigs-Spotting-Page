@@ -131,17 +131,18 @@ function fpspot_cluster_connect($host, $port, $timeout, &$errDetail, $verify = n
     return false;
 }
 function fpspot_relay_log(PDO $pdo, $spot, $status, $detail, $command, $now) {
+    // 1200: detail may carry the redacted sent payload (~500).
     $pdo->prepare("INSERT INTO spot_relay_log
         (spot_id, callsign, status, detail, command, created_at)
         VALUES (:s,:c,:st,:d,:cmd,:now)")
         ->execute(array(':s' => isset($spot['id']) ? (int)$spot['id'] : null,
             ':c' => $spot['callsign'], ':st' => $status,
-            ':d' => substr((string)$detail, 0, 300),
+            ':d' => substr((string)$detail, 0, 1200),
             ':cmd' => substr((string)$command, 0, 200), ':now' => $now));
     if (isset($spot['id'])) {
         $pdo->prepare("UPDATE spots SET relay_status=:st, relay_detail=:d,
             relayed_at=:now WHERE id=:id")
-            ->execute(array(':st' => $status, ':d' => substr((string)$detail, 0, 300),
+            ->execute(array(':st' => $status, ':d' => substr((string)$detail, 0, 1200),
                 ':now' => $now, ':id' => (int)$spot['id']));
     }
 }
@@ -900,8 +901,13 @@ function fpspot_dxsummit_test($spot, $deCall, $http = null) {
 // {spot:{dx_call,de_call,freq (Hz),time (epoch),mode,comment,
 // activities:['QRP']}, handling:{upstream_providers:['Cluster'],
 // upstream_credentials:{Cluster:{home_node,callsign,password}}}}
-// to https://spothole.app/api/v1/spot with an X-API-Key header
+// to https://spothole.app/api/v3/spot with an X-API-Key header
 // (key issued by the server owner). 201 "OK" = accepted;
+// NOTE the /api/v3: the OpenAPI server is v3, and the v1
+// compatibility handler wraps the whole request body as
+// {"spot": body} - posting our nested {spot,handling} payload
+// to /api/v1/spot made it spot.spot and every required field
+// looked missing (live 422, 2026-12-13). Do not "fix" to v1.
 // 401 = API key/CAPTCHA, 403 = not allowed, 422 = validation.
 // CRITICAL: upstream propagation to the cluster network needs
 // Cluster credentials - home_node host[:port] (default 7300),
@@ -915,7 +921,7 @@ function fpspot_dxsummit_test($spot, $deCall, $http = null) {
 function fpspot_spothole_url() {
     return defined('FPSPOT_SPOTHOLE_URL') && FPSPOT_SPOTHOLE_URL !== ''
         ? (string)FPSPOT_SPOTHOLE_URL
-        : 'https://spothole.app/api/v1/spot';
+        : 'https://spothole.app/api/v3/spot';
 }
 function fpspot_spothole_options_url() {
     $url = fpspot_spothole_url();
@@ -1008,6 +1014,18 @@ function fpspot_spothole_payload_diag($payload, $body) {
         . implode(',', array_keys((array)$payload))
         . '; spot keys ' . $spotKeys . ']';
 }
+// Full sent payload for the admin relay log (Wayne asked to
+// see what was sent): JSON verbatim except secrets - cluster
+// password redacted by value and by field pattern, API key is
+// a header and never in the payload. Truncated ~500 chars.
+function fpspot_spothole_payload_log($json, $cfg) {
+    $safe = fpspot_spothole_redact((string)$json, $cfg);
+    $safe = preg_replace('/"password"\s*:\s*"[^"]*"/',
+        '"password":"[redacted]"', $safe);
+    if (strlen($safe) > 500)
+        $safe = substr($safe, 0, 500) . '...[truncated]';
+    return ' [sent payload: ' . $safe . ']';
+}
 // Submit one spot. Returns [status, detail]:
 // sent|rejected|failed. Never throws, never logs secrets.
 function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
@@ -1038,22 +1056,27 @@ function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
         if ($upstream)
             return array('sent', 'Sent via Spothole as ' . $de
                 . ' (+ upstream Cluster via '
-                . trim((string)$cfg['spothole_home_node']) . ').');
+                . trim((string)$cfg['spothole_home_node']) . ').'
+                . fpspot_spothole_payload_log($json, $cfg));
         return array('sent', 'Sent via Spothole as ' . $de
             . '; sent to Spothole only, no upstream Cluster '
             . "(credentials missing/mismatch \xe2\x80\x94 member mode needs "
-            . 'fixed spotter).');
+            . 'fixed spotter).'
+            . fpspot_spothole_payload_log($json, $cfg));
     }
     if (in_array($code, array(401, 403, 422), true))
         return array('rejected', 'Spothole rejected the spot as ' . $de
             . ' (HTTP ' . $code . '): '
             . fpspot_cluster_quote($body !== '' ? $body : '(empty body)', 160)
             . fpspot_spothole_payload_diag($payload, $json)
+            . fpspot_spothole_payload_log($json, $cfg)
             . '; spot not sent.');
     $what = $err !== '' ? $err : ($body !== '' ? $body : '(empty body)');
     return array('failed', 'Spothole POST failed (HTTP '
         . ($code > 0 ? $code : '?') . '): '
-        . fpspot_cluster_quote($what, 160) . '; spot not sent.');
+        . fpspot_cluster_quote($what, 160)
+        . fpspot_spothole_payload_log($json, $cfg)
+        . '; spot not sent.');
 }
 // Best-effort summary of a GET /options body: add_allowed,
 // spot_submit_providers (Cluster present?) and activities

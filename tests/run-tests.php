@@ -489,7 +489,7 @@ check('spothole relay sent (fixed, upstream)',
 $shBody = json_decode($shCalls[0][2], true);
 check('spothole payload shape (Hz, epoch, QRP activity)',
     $shCalls[0][0] === 'POST'
-    && strpos($shCalls[0][1], 'spothole.app/api/v1/spot') !== false
+    && strpos($shCalls[0][1], 'spothole.app/api/v3/spot') !== false
     && $shBody['spot']['dx_call'] === 'AC9HP'
     && $shBody['spot']['de_call'] === 'W8PIG'
     && $shBody['spot']['freq'] === 7030000
@@ -509,9 +509,11 @@ check('spothole upstream handling credentials',
 check('spothole X-API-Key header sent',
     strpos(implode(' ', $shCalls[0][3]), 'X-API-Key: test-key-123') !== false);
 $shDetail = fpspot_get_spot($pdo, $shSpot['id'])['relay_detail'];
-check('spothole log: upstream noted, secrets absent',
+check('spothole log: upstream noted, payload logged redacted, secrets absent',
     strpos($shDetail, 'Sent via Spothole as W8PIG') !== false
     && strpos($shDetail, 'upstream Cluster') !== false
+    && strpos($shDetail, '[sent payload: {"spot":{"dx_call":"AC9HP"') !== false
+    && strpos($shDetail, '"password":"[redacted]"') !== false
     && strpos($shDetail, 'test-key-123') === false
     && strpos($shDetail, 'cluster-secret') === false
     && strpos($msgSh, 'test-key-123') === false);
@@ -577,7 +579,7 @@ $shTestDetail = fpspot_get_spot($pdo, $shTestSpot['id'])['relay_detail'];
 check('spothole test mode: test_ok, GET options only, no post',
     $statusSh5 === 'test_ok' && count($shCalls) === 1
     && $shCalls[0][0] === 'GET'
-    && strpos($shCalls[0][1], '/api/v1/options') !== false
+    && strpos($shCalls[0][1], '/api/v3/options') !== false
     && strpos($msgSh5, 'no spot sent') !== false);
 check('spothole test detail: key set, upstream set, options parsed',
     strpos($shTestDetail, 'API key set') !== false
@@ -698,6 +700,8 @@ check('spothole 422 mock: trimmed key header, diag logged, no secrets',
     && strpos($detail422, 'payload ' . strlen($sh422Calls[0][2])
         . ' bytes; keys spot,handling; spot keys dx_call,de_call,'
         . 'freq,time,mode,comment,activities') !== false
+    && strpos($detail422, '[sent payload: {"spot":{"dx_call":"AC9HP","de_call":"W8PIG","freq":7030000') !== false
+    && strpos($detail422, '"password":"[redacted]"') !== false
     && strpos($detail422, 'key-422') === false
     && strpos($detail422, 'pw-422') === false);
 // json_encode failure: failed, mock never called (no empty POST).
