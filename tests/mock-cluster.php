@@ -1,7 +1,7 @@
 <?php
 // Local mock DX cluster node for tests ONLY. Never a real node.
 // Usage: php mock-cluster.php <port> <mode> <logfile>
-// Modes: ok | password | reject | hang
+// Modes: ok | password | reject | hang | garbage | noecho | notregistered
 // Logs every line received to <logfile>, one per line.
 $port = (int)$argv[1];
 $mode = $argv[2];
@@ -26,11 +26,32 @@ if ($mode === 'hang') {
     fclose($conn);
     exit(0);
 }
+if ($mode === 'garbage') {
+    // TLS/HTTP endpoint lookalike: binary junk + HTTP reply,
+    // no cluster greeting ever. Client must log failed.
+    fwrite($conn, "\x16\x03\x01\x00\x2a\x02\x00\x00\x26\x03\x03\x9f\x8a\x77\x01\xfe\x42\x99\x13\x37\xaa\xbb\xcc\xdd\xee\xff\x00\x11\x22\x33");
+    fwrite($conn, "HTTP/1.1 403 Forbidden\r\nServer: nginx\r\nContent-Length: 0\r\n\r\n");
+    while (($line = mock_readline($conn, $log)) !== null) {
+        if (strcasecmp($line, 'bye') === 0) break;
+    }
+    fclose($conn);
+    fclose($server);
+    exit(0);
+}
 fwrite($conn, "Welcome to the mock cluster\r\nlogin: ");
 $call = mock_readline($conn, $log);
 if ($mode === 'password') {
     fwrite($conn, "password: ");
     mock_readline($conn, $log);
+}
+if ($mode === 'notregistered') {
+    fwrite($conn, "Sorry, you are not registered on this node.\r\n");
+    while (($line = mock_readline($conn, $log)) !== null) {
+        if (strcasecmp($line, 'bye') === 0) break;
+    }
+    fclose($conn);
+    fclose($server);
+    exit(0);
 }
 fwrite($conn, "Hello " . $call . ", mock node ready.\r\n");
 while (($line = mock_readline($conn, $log)) !== null) {
@@ -38,6 +59,8 @@ while (($line = mock_readline($conn, $log)) !== null) {
     if (stripos($line, 'DX ') === 0) {
         if ($mode === 'reject') {
             fwrite($conn, "Error: spot rejected by mock\r\n");
+        } elseif ($mode === 'noecho') {
+            // Verified session, spot accepted silently.
         } else {
             fwrite($conn, "DX de W8PIG: " . substr($line, 3) . "\r\n");
         }

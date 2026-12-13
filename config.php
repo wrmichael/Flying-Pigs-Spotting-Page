@@ -60,7 +60,13 @@ fpspot_def('FPSPOT_POLL_SECONDS', 30);
 // network. Spotter shows as the login callsign (W8PIG),
 // spotted station is the member.
 fpspot_def('FPSPOT_CLUSTER_ENABLED', false);
-fpspot_def('FPSPOT_CLUSTER_HOST', '');        // e.g. 'dxc.example.org'
+// Host may carry an ssl:// or tls:// prefix for TLS-wrapped
+// nodes (common on port 443, handy when hosting blocks the
+// usual telnet ports): e.g. 'ssl://dxc.example.org' + port 443.
+// Plain host = plain telnet. test_ok/sent require a verified
+// cluster greeting/session, so pointing plain telnet at a TLS
+// endpoint logs 'failed' with a hint, never false success.
+fpspot_def('FPSPOT_CLUSTER_HOST', '');        // e.g. 'dxc.example.org' or 'ssl://dxc.example.org'
 fpspot_def('FPSPOT_CLUSTER_PORT', 7300);
 fpspot_def('FPSPOT_CLUSTER_CALL', 'W8PIG');   // login / spotter call
 fpspot_def('FPSPOT_CLUSTER_PASSWORD', '');    // config.local.php ONLY

@@ -80,9 +80,123 @@ function fpspot_cluster_read_until($sock, $needle, $deadline) {
     }
     return $buf;
 }
+// --- Session verification -----------------------------------
+// A TCP connect proves nothing: a TLS/HTTP endpoint on port
+// 443 accepts plain telnet bytes and silently drops them, and
+// the relay used to claim test_ok/sent anyway (2026-12-13,
+// dxc.funkerportal.de:443). So test_ok/sent now require
+// evidence of a real cluster session: a login/callsign prompt,
+// a welcome/hello banner, DXSpider/cluster wording, a
+// set/name-style profile prompt, or a node prompt line.
+function fpspot_cluster_session_evidence($text) {
+    $text = (string)$text;
+    if (trim($text) === '') return false;
+    // Mostly-binary replies (TLS handshake garbage etc.) are
+    // not a cluster greeting whatever bytes they contain.
+    $len = strlen($text); $bad = 0;
+    for ($i = 0; $i < $len; $i++) {
+        $o = ord($text[$i]);
+        if (($o < 32 && $o !== 9 && $o !== 10 && $o !== 13) || $o === 127) $bad++;
+    }
+    if ($len > 0 && $bad / $len > 0.15) return false;
+    if (preg_match('/\b(login|log in|callsign|call sign|password|welcome|hello|dxspider|dx spider|cluster|node)\b/i', $text))
+        return true;
+    if (preg_match('/set\/(name|qth|qra|location|homenode|home)\b/i', $text))
+        return true;
+    if (preg_match('/\bDX de [A-Z0-9\/-]+\s*:/i', $text)) return true;
+    // Node prompt, e.g. "W8PIG de WA9PIE-2 13-Dec-2026 1112Z dxspider >"
+    // or a bare "WA9PIE-2>" at line end.
+    if (preg_match('/(^|\n)[^\n]*\bde [A-Z0-9-]+\b[^\n]*>\s*$/im', $text)) return true;
+    if (preg_match('/(^|\n)\s*[A-Z0-9][A-Z0-9-]{2,}>\s*$/im', $text)) return true;
+    return false;
+}
+// Printable excerpt of a node reply for the relay log.
+function fpspot_cluster_quote($text, $max = 140) {
+    $q = fpspot_sanitise_comment((string)$text, $max);
+    return $q === '' ? '(nothing printable)' : '"' . $q . '"';
+}
+// Read until $stopPattern matches (login prompt in the
+// greeting phase; password prompt / hello / node prompt after
+// login - stopping on the first banner chunk could miss a
+// password prompt arriving in the next packet) or deadline.
+function fpspot_cluster_read_session($sock, $deadline, $stopPattern) {
+    $buf = '';
+    while (microtime(true) < $deadline) {
+        $chunk = @fread($sock, 2048);
+        if ($chunk === false || $chunk === '') {
+            if (feof($sock)) break;
+            usleep(50000);
+            continue;
+        }
+        $buf .= $chunk;
+        if (preg_match($stopPattern, $buf)) break;
+        if (strlen($buf) > 8192) break;
+    }
+    return $buf;
+}
+// Stop patterns for the two login phases.
+function fpspot_cluster_greeting_stop() {
+    return '/\\b(login|log in|callsign|call sign|password)\\b/i';
+}
+function fpspot_cluster_after_login_stop() {
+    return '/(\\b(password|hello|welcome|dxspider|dx spider|not registered|login failed|access denied)\\b|set\\/(name|qth|qra|location|homenode|home)\\b|(^|\\n)[^\\n]*>\\s*$)/im';
+}
+// Does an echo look like our spot coming back? DX de line, or
+// spotted callsign together with the frequency.
+function fpspot_cluster_echo_is_spot($echo, $call, $freqKhz) {
+    if (preg_match('/\bDX de [A-Z0-9\/-]+\s*:/i', (string)$echo)
+        && stripos((string)$echo, $call) !== false) return true;
+    $freq = number_format((float)$freqKhz, 1, '.', '');
+    return stripos((string)$echo, $call) !== false
+        && strpos((string)$echo, $freq) !== false;
+}
+function fpspot_cluster_echo_error($echo) {
+    // Ignore other stations' spot lines streaming past; only
+    // the node's own reply lines count as an error.
+    $own = preg_replace('/^.*\bDX de [A-Z0-9\/-]+\s*:.*$/im', '', (string)$echo);
+    return (bool)preg_match('/\b(error|invalid|reject(ed)?|not allowed|not permitted|not registered|unknown command|access denied|permission denied|read[- ]only|must register|please register)\b/i',
+        $own);
+}
+// Read the post-DX echo for up to ~2s, stopping early on a
+// spot echo or an error reply. Nodes that never echo simply
+// time out here; the caller decides what that means.
+function fpspot_cluster_read_echo($sock, $call, $freqKhz, $deadline) {
+    $buf = '';
+    while (microtime(true) < $deadline) {
+        $chunk = @fread($sock, 2048);
+        if ($chunk === false || $chunk === '') {
+            if (feof($sock)) break;
+            usleep(50000);
+            continue;
+        }
+        $buf .= $chunk;
+        if (fpspot_cluster_echo_error($buf)
+            || fpspot_cluster_echo_is_spot($buf, $call, $freqKhz)) break;
+        if (strlen($buf) > 8192) break;
+    }
+    return $buf;
+}
+// Failure detail when no cluster session could be verified.
+function fpspot_cluster_no_session_detail($host, $port, $received) {
+    $tlsHint = preg_match('#^(ssl|tls)://#i', (string)$host)
+        ? 'check the host/port and that the node speaks telnet inside TLS'
+        : 'endpoint may require TLS (try an ssl:// host, e.g. ssl://'
+            . $host . ') or is not a cluster node';
+    if (trim((string)$received) === '')
+        return 'No greeting received from ' . $host . ':' . $port
+            . ' - ' . $tlsHint . '; spot not sent.';
+    return 'Unrecognised reply from ' . $host . ':' . $port
+        . ' (no cluster greeting): ' . fpspot_cluster_quote($received)
+        . ' - ' . $tlsHint . '; spot not sent.';
+}
 // Relay one spot. Returns [status, memberFacingMessage] where
 // status is one of: disabled, rate_limited, test_ok, sent,
-// failed. Never throws; local spot is already saved by caller.
+// rejected, failed. test_ok/sent require a verified cluster
+// session (see fpspot_cluster_session_evidence); a silent or
+// TLS-garbage endpoint logs failed, never success. The host
+// may carry an ssl:// or tls:// prefix for TLS-wrapped nodes
+// (common on port 443); fsockopen handles the scheme.
+// Never throws; local spot is already saved by caller.
 function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
     $now = $now === null ? time() : (int)$now;
     $command = fpspot_cluster_command($spot);
@@ -118,39 +232,66 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
     $readSecs = max(1, (int)FPSPOT_CLUSTER_READ_TIMEOUT);
     try {
         // Greeting / login prompt variants: "login:", "callsign:",
-        // "Please enter your callsign", or none at all.
-        $greeting = fpspot_cluster_read_until($sock, 'login', microtime(true) + $readSecs);
-        if (stripos($greeting, 'login') === false
-            && stripos($greeting, 'callsign') === false
-            && stripos($greeting, 'call sign') === false) {
-            // No prompt seen yet; give it one short extra beat,
-            // then send the callsign anyway (most nodes accept it).
-            $greeting .= fpspot_cluster_read_until($sock, 'login', microtime(true) + 1);
-        }
+        // "Please enter your callsign", a welcome banner, or a
+        // node prompt. Some nodes say nothing until they get a
+        // callsign, so we send it even without a greeting - but
+        // success below requires recognisable cluster text.
+        $greeting = fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_greeting_stop());
+        if (!fpspot_cluster_session_evidence($greeting))
+            $greeting .= fpspot_cluster_read_session($sock, microtime(true) + 1, fpspot_cluster_greeting_stop());
         fwrite($sock, $loginCall . "\r\n");
-        $after = fpspot_cluster_read_until($sock, 'password', microtime(true) + $readSecs);
+        $after = fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_after_login_stop());
         if ($password !== '' && stripos($after, 'password') !== false) {
             fwrite($sock, $password . "\r\n");
-            $after .= fpspot_cluster_read_until($sock, '', microtime(true) + 1);
+            $after .= fpspot_cluster_read_session($sock, microtime(true) + $readSecs, fpspot_cluster_after_login_stop());
+        }
+        $session = $greeting . $after;
+        if (!fpspot_cluster_session_evidence($session)) {
+            @fwrite($sock, "bye\r\n");
+            fclose($sock);
+            fpspot_relay_log($pdo, $spot, 'failed',
+                fpspot_cluster_no_session_detail($host, $port, $session),
+                $command, $now);
+            return array('failed', 'Spot is on the Flying Pigs page, but the DX cluster relay could not verify a cluster session at '
+                . $host . ':' . $port . ' - no spot was sent. An admin can check the relay log.');
+        }
+        if (preg_match('/\b(not registered|login failed|access denied|invalid callsign|unknown callsign)\b/i', $after)) {
+            @fwrite($sock, "bye\r\n");
+            fclose($sock);
+            fpspot_relay_log($pdo, $spot, 'rejected',
+                'Node refused login ' . $loginCall . ' at ' . $host . ':' . $port
+                . ': ' . fpspot_cluster_quote($after), $command, $now);
+            return array('rejected', 'Spot is on the Flying Pigs page, but the DX cluster node refused the '
+                . $loginCall . ' login - no spot was sent. An admin can check the relay log.');
         }
         if (FPSPOT_CLUSTER_TEST_MODE) {
             @fwrite($sock, "bye\r\n");
             fclose($sock);
             fpspot_relay_log($pdo, $spot, 'test_ok',
-                'Test mode: connected and logged in as ' . $loginCall . ' at ' . $host . ':' . $port . '; no spot sent.',
+                'Test mode: verified cluster session, logged in as ' . $loginCall . ' at ' . $host . ':' . $port . '; no spot sent.',
                 $command, $now);
-            return array('test_ok', 'Spot is on the Flying Pigs page. Cluster relay is in test mode (login checked OK, no spot sent to the cluster yet).');
+            return array('test_ok', 'Spot is on the Flying Pigs page. Cluster relay is in test mode (cluster session verified, no spot sent to the cluster yet).');
         }
         fwrite($sock, $command . "\r\n");
-        // Brief echo read so a rejected spot is at least logged.
-        $echo = fpspot_cluster_read_until($sock, '', microtime(true) + 1);
+        $echo = fpspot_cluster_read_echo($sock,
+            fpspot_normalise_callsign($spot['callsign']),
+            (float)$spot['freq_khz'], microtime(true) + 2);
         @fwrite($sock, "bye\r\n");
         fclose($sock);
-        $detail = 'Sent via ' . $host . ':' . $port . ' as ' . $loginCall . '.';
-        if (preg_match('/\b(error|invalid|reject|not allowed|unknown command)\b/i', $echo)) {
-            $detail .= ' Node reply mentioned a possible error: '
-                . fpspot_sanitise_comment($echo, 160);
+        if (fpspot_cluster_echo_error($echo)) {
+            fpspot_relay_log($pdo, $spot, 'rejected',
+                'Node rejected the spot via ' . $host . ':' . $port . ' as '
+                . $loginCall . ': ' . fpspot_cluster_quote($echo, 160),
+                $command, $now);
+            return array('rejected', 'Spot is on the Flying Pigs page, but the DX cluster node rejected the relayed spot. An admin can check the relay log.');
         }
+        $detail = 'Sent via ' . $host . ':' . $port . ' as ' . $loginCall
+            . ' (verified cluster session'
+            . (fpspot_cluster_echo_is_spot($echo,
+                    fpspot_normalise_callsign($spot['callsign']),
+                    (float)$spot['freq_khz'])
+                ? ', spot echo received).'
+                : ', no echo received).');
         fpspot_relay_log($pdo, $spot, 'sent', $detail, $command, $now);
         return array('sent', 'Spot sent to the DX cluster as ' . $loginCall
             . ' - it should appear on DXWatch and friends shortly.');

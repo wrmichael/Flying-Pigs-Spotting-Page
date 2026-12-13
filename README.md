@@ -145,6 +145,13 @@ Safety rails, all deliberate:
   in but sends **no spot**, and tells the member exactly that. (Some
   nodes accept a `DXTEST` command; many don't, so this app never
   relies on it.)
+- **Verified session, not just a connect.** `test_ok`/`sent` require
+  recognisable cluster text back from the node (login prompt, welcome
+  banner, node prompt…). A silent endpoint, or plain telnet pointed
+  at a TLS service, logs `failed` with the reply quoted — never a
+  false success. A node error/not-registered reply logs `rejected`.
+  Nodes that don't echo spots still count as sent once the session is
+  verified; the log detail then says "no echo received".
 - **Rate limit:** one cluster relay per member per 10 minutes
   (configurable). The FP page itself updates immediately, always —
   only the cluster copy is held, and the member is told.
@@ -206,12 +213,16 @@ In `spot/config.local.php` (never committed — it's in `.gitignore`):
 define('FPSPOT_CLUSTER_ENABLED', true);
 define('FPSPOT_CLUSTER_HOST', 'your.node.example');
 define('FPSPOT_CLUSTER_PORT', 7300);
+// TLS-wrapped node (common on port 443, useful when the hosting
+// blocks telnet ports): prefix the host, e.g.
+// define('FPSPOT_CLUSTER_HOST', 'ssl://your.node.example');
+// define('FPSPOT_CLUSTER_PORT', 443);
 define('FPSPOT_CLUSTER_CALL', 'W8PIG');
 define('FPSPOT_CLUSTER_PASSWORD', '');   // only if the node requires one
 define('FPSPOT_CLUSTER_TEST_MODE', true); // login-only until verified
 ```
 
-Spot yourself, confirm "test mode (login checked OK)" on the page and
+Spot yourself, confirm "cluster session verified" on the page and
 `test_ok` in the admin relay log, then set `FPSPOT_CLUSTER_TEST_MODE`
 to `false`.
 

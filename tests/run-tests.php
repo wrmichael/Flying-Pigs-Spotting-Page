@@ -140,16 +140,62 @@ list($status4, $msg4) = fpspot_cluster_relay($pdo,
     relay_spot($pdo, $jav, $now), $now);
 check('relay refused = failed, non-fatal', $status4 === 'failed' && $msg4 !== '');
 
-// Hang: node accepts but never prompts; must finish quickly.
-// (Login is sent anyway after prompt timeout; mock then sleeps,
-// echo read times out, spot counts as sent-or-failed but the
-// call must return in bounded time.)
+// Hang/silent: node accepts but never prompts. Must finish
+// quickly AND log failed - a silent endpoint is not a cluster
+// session, so it must never claim test_ok/sent.
 list($proc, $log) = start_mock('hang', 17300, $tmp);
 $t0 = microtime(true);
-list($status5) = fpspot_cluster_relay($pdo, relay_spot($pdo, $jav, $now + 3600), $now + 3600);
+$hangSpot = relay_spot($pdo, $jav, $now + 3600);
+list($status5) = fpspot_cluster_relay($pdo, $hangSpot, $now + 3600);
 $elapsed = microtime(true) - $t0;
 proc_terminate($proc); proc_close($proc);
 check('hang node does not hang page (<15s)', $elapsed < 15);
+check('silent endpoint = failed, not sent', $status5 === 'failed');
+check('silent detail hints at TLS',
+    strpos(fpspot_get_spot($pdo, $hangSpot['id'])['relay_detail'], 'ssl://') !== false);
+
+// TLS-garbage endpoint: binary junk + HTTP 403, no greeting.
+list($proc, $log) = start_mock('garbage', 17300, $tmp);
+$garbageSpot = relay_spot($pdo, $jav, $now + 7200);
+list($status6) = fpspot_cluster_relay($pdo, $garbageSpot, $now + 7200);
+proc_close($proc);
+check('TLS-garbage endpoint = failed', $status6 === 'failed');
+check('garbage detail quotes reply + TLS hint',
+    strpos(fpspot_get_spot($pdo, $garbageSpot['id'])['relay_detail'], '403') !== false
+    && strpos(fpspot_get_spot($pdo, $garbageSpot['id'])['relay_detail'], 'ssl://') !== false);
+
+// Node rejects the spot: status rejected, reply quoted.
+list($proc, $log) = start_mock('reject', 17300, $tmp);
+$rejectSpot = relay_spot($pdo, $wayne, $now + 7200);
+list($status7) = fpspot_cluster_relay($pdo, $rejectSpot, $now + 7200);
+proc_close($proc);
+check('node error reply = rejected', $status7 === 'rejected');
+check('rejected detail quotes node reply',
+    strpos(fpspot_get_spot($pdo, $rejectSpot['id'])['relay_detail'], 'spot rejected') !== false);
+
+// Not-registered login refusal: rejected, never sent.
+list($proc, $log) = start_mock('notregistered', 17300, $tmp);
+$nrSpot = relay_spot($pdo, $wayne, $now + 7300);
+list($status8) = fpspot_cluster_relay($pdo, $nrSpot, $now + 7300);
+proc_close($proc);
+check('not-registered login = rejected', $status8 === 'rejected');
+
+// Verified session but node never echoes: still sent, honestly.
+list($proc, $log) = start_mock('noecho', 17300, $tmp);
+$noechoSpot = relay_spot($pdo, $jav, $now + 10800);
+list($status9) = fpspot_cluster_relay($pdo, $noechoSpot, $now + 10800);
+proc_close($proc);
+check('verified session, no echo = sent', $status9 === 'sent');
+check('no-echo detail is honest',
+    strpos(fpspot_get_spot($pdo, $noechoSpot['id'])['relay_detail'], 'no echo received') !== false);
+
+// Session-evidence unit checks.
+check('evidence: login prompt', fpspot_cluster_session_evidence("Welcome\r\nlogin: "));
+check('evidence: DXSpider prompt', fpspot_cluster_session_evidence('W8PIG de WA9PIE-2 13-Dec-2026 1112Z dxspider >'));
+check('evidence: profile prompt', fpspot_cluster_session_evidence('Please enter your name, set/name <your name>'));
+check('no evidence: HTTP 403', !fpspot_cluster_session_evidence("HTTP/1.1 403 Forbidden\r\nServer: nginx\r\n\r\n"));
+check('no evidence: silence', !fpspot_cluster_session_evidence(''));
+check('no evidence: binary garbage', !fpspot_cluster_session_evidence("\x16\x03\x01\x00\x2a\x02\x00\x00\x26\x03\x03\x9f\x8a\x77\x01\xfe"));
 
 // CSRF
 $tok = fpspot_csrf_token();
