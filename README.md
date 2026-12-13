@@ -254,7 +254,12 @@ default):
   capped ~60 chars. Requests identify the club page in the
   User-Agent. Same enabled/test-mode/rate-limit/exempt gates;
   test mode and Test connection only validate the payload and
-  probe reachability with a GET — **no spot is submitted**.
+  probe reachability with a GET — **no spot is submitted**. HTTPS POSTs (Spothole and DX Summit)
+prefer cURL when the host provides it, with an explicit
+`Content-Length` either way (stream-wrapper fallback included);
+pasted secrets are trimmed on save and use. A Spothole rejection
+logs the payload byte count and key names (never values/secrets)
+to prove what shape was sent.
 
 **Setup:** spot/admin.php → Transport **DX Summit web spot**,
 spotter mode **member**, relay enabled, test mode **on** →

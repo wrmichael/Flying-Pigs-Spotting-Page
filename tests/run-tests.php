@@ -637,6 +637,98 @@ check('admin spothole option + write-only secret fields',
     && strpos($adminSrcSh, 'spothole-field') !== false
     && strpos($adminSrcSh, 'fixed spotter mode') !== false);
 
+// --- Spothole 422 regression (2026-12-13): body must arrive ---
+check('https transport selection curl/stream',
+    fpspot_https_transport(true) === 'curl'
+    && fpspot_https_transport(false) === 'stream');
+$prepBody = '{"spot":{"dx_call":"AC9HP"}}';
+$prep = fpspot_http_prepare_headers($prepBody, array(
+    'Content-Type: application/json',
+    "X-API-Key: padded-key\r\nInjected: nope",
+    'Content-Length: 999'), true);
+check('http headers: exact Content-Length, stale dropped, CR/LF stripped',
+    in_array('Content-Length: ' . strlen($prepBody), $prep, true)
+    && !in_array('Content-Length: 999', $prep, true)
+    && in_array('Expect:', $prep, true)
+    && strpos(implode("\n", $prep), "\r") === false
+    && strpos(implode(' ', $prep), 'Injected: nope') !== false);
+check('http headers: GET body null has no Content-Length',
+    strpos(implode(' ', fpspot_http_prepare_headers(
+        null, array('Accept: application/json'))),
+        'Content-Length') === false);
+// Padded pasted secrets trim on save (trailing newline ok).
+$shPadded = $shBase;
+$shPadded['spothole_api_key'] = "  padded-key-123\r\n";
+$shPadded['spothole_cluster_password'] = " padded-pw-123\n";
+list($stPad, , $cfgPad) =
+    fpspot_cluster_save_settings($pdo, $wayne, $shPadded);
+check('spothole secrets trimmed on save',
+    $stPad === 'saved'
+    && $cfgPad['spothole_api_key'] === 'padded-key-123'
+    && $cfgPad['spothole_cluster_password'] === 'padded-pw-123');
+fpspot_cluster_reset_settings($pdo, $wayne);
+// Mock capture of a 422: body decodes with required fields,
+// key header trimmed, diag in detail, secrets absent.
+$sh422Calls = array();
+$sh422 = function ($m, $u, $b, $h, $t) use (&$sh422Calls) {
+    $sh422Calls[] = array($m, $u, $b, $h);
+    return array(422, "Error - 'time', 'dx_call', 'freq' and "
+        . "'de_call' must be provided as a minimum.", '');
+};
+list($st422, $detail422) = fpspot_spothole_submit(
+    array('callsign'=>'AC9HP','freq_khz'=>7030,'fpn'=>-4286,
+        'mode'=>'CW','power_w'=>5,'state'=>'IN','comment'=>'IN TEST'),
+    'W8PIG',
+    array('spothole_api_key'=>"  key-422\r\n",
+        'spothole_home_node'=>'spothole.app:7300',
+        'spothole_cluster_call'=>'W8PIG',
+        'spothole_cluster_password'=>" pw-422 \n"),
+    $now, $sh422);
+$body422 = json_decode($sh422Calls[0][2], true);
+check('spothole 422 mock: body JSON has required spot fields',
+    $st422 === 'rejected' && is_array($body422)
+    && $body422['spot']['dx_call'] === 'AC9HP'
+    && $body422['spot']['de_call'] === 'W8PIG'
+    && $body422['spot']['freq'] === 7030000
+    && $body422['spot']['time'] === $now
+    && $body422['handling']['upstream_credentials']['Cluster']
+        ['password'] === 'pw-422');
+check('spothole 422 mock: trimmed key header, diag logged, no secrets',
+    in_array('X-API-Key: key-422', $sh422Calls[0][3], true)
+    && strpos($detail422, 'payload ' . strlen($sh422Calls[0][2])
+        . ' bytes; keys spot,handling; spot keys dx_call,de_call,'
+        . 'freq,time,mode,comment,activities') !== false
+    && strpos($detail422, 'key-422') === false
+    && strpos($detail422, 'pw-422') === false);
+// json_encode failure: failed, mock never called (no empty POST).
+$shJsonCalls = 0;
+$shJsonMock = function ($m, $u, $b, $h, $t) use (&$shJsonCalls) {
+    $shJsonCalls++; return array(201, 'OK', '');
+};
+list($stJson, $detailJson) = fpspot_spothole_submit(
+    array('callsign'=>'AC9HP','freq_khz'=>7030,'fpn'=>-4286,
+        'mode'=>'CW','power_w'=>5,'state'=>'IN','comment'=>''),
+    'W8PIG',
+    array('spothole_api_key'=>'key-json',
+        'spothole_home_node'=>'spothole.app:7300',
+        'spothole_cluster_call'=>'W8PIG',
+        'spothole_cluster_password'=>"\xB1\x31"),
+    $now, $shJsonMock);
+check('spothole json_encode failure = failed, no POST',
+    $stJson === 'failed' && $shJsonCalls === 0
+    && strpos($detailJson, 'JSON-encoded') !== false);
+$dxJsonCalls = 0;
+$dxJsonMock = function ($m, $u, $b, $h, $t) use (&$dxJsonCalls) {
+    $dxJsonCalls++; return array(200, '{"status":"ok"}', '');
+};
+list($stDxJson, $detailDxJson) = fpspot_dxsummit_submit(
+    array('callsign'=>'AC9HP','freq_khz'=>7030,'fpn'=>-4286,
+        'mode'=>'CW','power_w'=>5,'state'=>"\xB1\x31",'comment'=>''),
+    'W8PIG', $dxJsonMock);
+check('dxsummit json_encode failure = failed, no POST',
+    $stDxJson === 'failed' && $dxJsonCalls === 0
+    && strpos($detailDxJson, 'could not be encoded') !== false);
+
 
 // CSRF
 $tok = fpspot_csrf_token();

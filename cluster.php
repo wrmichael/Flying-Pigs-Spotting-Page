@@ -281,6 +281,15 @@ function fpspot_cluster_no_session_detail($host, $port, $received) {
 // the DB rows to return to them. The password row lives only
 // in this server-side DB: it is write-only in the admin form
 // (blank = keep), never displayed and never logged.
+// Pasted secrets often carry surrounding whitespace/newlines.
+// Trim on save and again on use (config/legacy DB values), and
+// never let CR/LF reach a header line - a broken header block
+// can make a server see an empty request body (live Spothole
+// 422, 2026-12-13: auth accepted, spot fields 'missing').
+function fpspot_secret_trim($v) { return trim((string)$v); }
+function fpspot_secret_header_value($v) {
+    return trim(str_replace(array("\r", "\n"), '', (string)$v));
+}
 function fpspot_cluster_setting_keys() {
     return array('enabled','test_mode','transport','host','port',
         'spotter_mode','fixed_call','password','min_interval',
@@ -310,7 +319,7 @@ function fpspot_cluster_config_defaults() {
         // Spothole secrets: config.local.php / admin DB only,
         // write-only in the form, never displayed or logged.
         'spothole_api_key' => defined('FPSPOT_SPOTHOLE_API_KEY')
-            ? (string)FPSPOT_SPOTHOLE_API_KEY : '',
+            ? fpspot_secret_trim(FPSPOT_SPOTHOLE_API_KEY) : '',
         'spothole_home_node' => defined('FPSPOT_SPOTHOLE_HOME_NODE')
             && trim((string)FPSPOT_SPOTHOLE_HOME_NODE) !== ''
             ? trim((string)FPSPOT_SPOTHOLE_HOME_NODE)
@@ -319,7 +328,7 @@ function fpspot_cluster_config_defaults() {
             ? strtoupper(trim((string)FPSPOT_SPOTHOLE_CLUSTER_CALL)) : '',
         'spothole_cluster_password' =>
             defined('FPSPOT_SPOTHOLE_CLUSTER_PASSWORD')
-            ? (string)FPSPOT_SPOTHOLE_CLUSTER_PASSWORD : '',
+            ? fpspot_secret_trim(FPSPOT_SPOTHOLE_CLUSTER_PASSWORD) : '',
         'connect_timeout' => (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT,
         'read_timeout' => (int)FPSPOT_CLUSTER_READ_TIMEOUT,
         'source' => 'config',
@@ -384,7 +393,7 @@ function fpspot_cluster_normalise_settings($cfg) {
     $cfg['password'] = (string)$cfg['password'];
     $cfg['min_interval'] = max(0, min(1440, (int)$cfg['min_interval']));
     $cfg['rate_exempt'] = fpspot_cluster_clean_exempt($cfg['rate_exempt']);
-    $cfg['spothole_api_key'] = (string)$cfg['spothole_api_key'];
+    $cfg['spothole_api_key'] = fpspot_secret_trim($cfg['spothole_api_key']);
     $cfg['spothole_home_node'] = trim((string)$cfg['spothole_home_node']);
     if ($cfg['spothole_home_node'] === ''
         || !fpspot_spothole_valid_home_node($cfg['spothole_home_node']))
@@ -394,7 +403,7 @@ function fpspot_cluster_normalise_settings($cfg) {
     if (!fpspot_spothole_valid_cluster_call($cfg['spothole_cluster_call']))
         $cfg['spothole_cluster_call'] = $d['spothole_cluster_call'];
     $cfg['spothole_cluster_password'] =
-        (string)$cfg['spothole_cluster_password'];
+        fpspot_secret_trim($cfg['spothole_cluster_password']);
     return $cfg;
 }
 // Hostname/IP, optionally ssl:// or tls:// prefixed. No spaces,
@@ -513,11 +522,13 @@ function fpspot_cluster_validate_settings($in, $current) {
                        'Spothole cluster password') as $k => $label) {
         if (!empty($in['clear_' . $k])) {
             $clean[$k] = '';
-        } elseif (isset($in[$k]) && (string)$in[$k] !== '') {
-            if (preg_match('/[\x00-\x1F\x7F]/', (string)$in[$k]))
+        } elseif (isset($in[$k])
+            && fpspot_secret_trim($in[$k]) !== '') {
+            $secret = fpspot_secret_trim($in[$k]);
+            if (preg_match('/[\x00-\x1F\x7F]/', $secret))
                 $errors[] = $label . ' must not contain control characters.';
-            else $clean[$k] = trim((string)$in[$k]);
-        } // blank = keep current
+            else $clean[$k] = $secret;
+        } // blank/whitespace = keep current
     }
     return array($clean, $errors);
 }
@@ -666,12 +677,75 @@ function fpspot_dxsummit_payload($spot, $deCall) {
         'info' => fpspot_cluster_comment($spot, 60),
     );
 }
-function fpspot_dxsummit_http($method, $url, $body, $headers, $timeout) {
+// Generic HTTPS helper shared by DX Summit + Spothole.
+// Prefer cURL when the host provides it: it sends a proper
+// POST body with Content-Length. The PHP stream wrapper is
+// the fallback, also with an explicit Content-Length -
+// without one some servers (Spothole behind nginx, live
+// 2026-12-13) authenticated the request but saw no body
+// fields at all and answered 422 'must be provided'.
+// $http injection in tests bypasses this entirely.
+function fpspot_https_transport($curlAvailable = null) {
+    if ($curlAvailable === null)
+        $curlAvailable = function_exists('curl_init');
+    return $curlAvailable ? 'curl' : 'stream';
+}
+// Normalise outgoing headers: strip CR/LF from every line
+// (secret values included), drop any caller Content-Length /
+// Expect, then add the exact Content-Length for a body.
+// For cURL also send 'Expect:' to suppress 100-continue.
+function fpspot_http_prepare_headers($body, $headers,
+        $forCurl = false) {
+    $out = array();
+    foreach ((array)$headers as $h) {
+        $h = rtrim(str_replace(array("\r", "\n"), '', (string)$h));
+        if ($h === '') continue;
+        if (preg_match('/^(content-length|expect)\s*:/i', $h)) continue;
+        $out[] = $h;
+    }
+    if ($body !== null)
+        $out[] = 'Content-Length: ' . strlen((string)$body);
+    if ($forCurl) $out[] = 'Expect:';
+    return $out;
+}
+function fpspot_https_http_curl($method, $url, $body, $headers,
+        $timeout) {
+    $ch = curl_init($url);
+    if ($ch === false)
+        return array(0, '', 'HTTPS request failed (cURL init)');
+    $timeout = max(1, (int)$timeout);
+    curl_setopt_array($ch, array(
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CUSTOMREQUEST => strtoupper((string)$method),
+        CURLOPT_HTTPHEADER => fpspot_http_prepare_headers(
+            $body, $headers, true),
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_CONNECTTIMEOUT => min(5, $timeout),
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 5,
+    ));
+    if ($body !== null)
+        curl_setopt($ch, CURLOPT_POSTFIELDS, (string)$body);
+    $resp = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $errNo = curl_errno($ch);
+    $err = $errNo ? curl_error($ch) : '';
+    curl_close($ch);
+    if ($resp === false)
+        return array($code, '', $err !== '' ? $err
+            : 'HTTPS request failed (no detail from cURL)');
+    return array($code, (string)$resp, '');
+}
+function fpspot_https_http_stream($method, $url, $body, $headers,
+        $timeout) {
     $ctx = stream_context_create(array(
         'http' => array(
             'method' => $method,
-            'header' => implode("\r\n", $headers),
-            'content' => $body === null ? '' : $body,
+            'header' => implode("\r\n",
+                fpspot_http_prepare_headers($body, $headers)),
+            'content' => $body === null ? '' : (string)$body,
             'timeout' => max(1, (int)$timeout),
             'ignore_errors' => true, // we read the status ourselves
         ),
@@ -692,6 +766,18 @@ function fpspot_dxsummit_http($method, $url, $body, $headers, $timeout) {
             : 'HTTPS request failed (no detail from PHP)');
     return array($code, $resp, '');
 }
+function fpspot_https_http($method, $url, $body, $headers, $timeout) {
+    if (fpspot_https_transport() === 'curl')
+        return fpspot_https_http_curl(
+            $method, $url, $body, $headers, $timeout);
+    return fpspot_https_http_stream(
+        $method, $url, $body, $headers, $timeout);
+}
+// Back-compat name: DX Summit + Spothole both use the generic
+// helper above.
+function fpspot_dxsummit_http($method, $url, $body, $headers, $timeout) {
+    return fpspot_https_http($method, $url, $body, $headers, $timeout);
+}
 function fpspot_dxsummit_headers($contentType = 'application/json') {
     // Browser-like headers (their own page sends Referer/Origin;
     // a bare script POST may be refused) + identifying UA.
@@ -705,17 +791,20 @@ function fpspot_dxsummit_headers($contentType = 'application/json') {
 }
 // One POST attempt. Returns [code, body, error, statusField].
 function fpspot_dxsummit_attempt($http, $payload, $formEncoded) {
+    $body = $formEncoded ? http_build_query($payload)
+                         : json_encode($payload);
+    if ($body === false || $body === '')
+        return array(0, '', 'JSON encoding failed ('
+            . json_last_error_msg() . ')', '', true);
     list($code, $resp, $err) = call_user_func($http, 'POST',
-        fpspot_dxsummit_url(),
-        $formEncoded ? http_build_query($payload)
-                     : json_encode($payload),
+        fpspot_dxsummit_url(), $body,
         fpspot_dxsummit_headers($formEncoded
             ? 'application/x-www-form-urlencoded'
             : 'application/json'), 8);
     $data = json_decode((string)$resp, true);
     $status = is_array($data) && isset($data['status'])
         ? (string)$data['status'] : '';
-    return array((int)$code, (string)$resp, (string)$err, $status);
+    return array((int)$code, (string)$resp, (string)$err, $status, false);
 }
 // Short quoted summary of one attempt for the relay log:
 // HTTP code + sanitised/truncated body or transport error.
@@ -733,6 +822,9 @@ function fpspot_dxsummit_submit($spot, $deCall, $http = null) {
     $payload = fpspot_dxsummit_payload($spot, $deCall);
     $att = fpspot_dxsummit_attempt($http, $payload, false);
     list($code, $resp, $err, $status) = $att;
+    if (!empty($att[4]))
+        return array('failed', 'DX Summit payload could not be '
+            . 'encoded: ' . $err . '; spot not sent.');
     if ($code >= 200 && $code < 300 && $status === 'ok')
         return array('sent', 'Sent via DX Summit (dxsummit.fi) as '
             . $payload['de_call']
@@ -849,7 +941,7 @@ function fpspot_spothole_upstream($cfg, $deCall) {
         && trim((string)$cfg['spothole_cluster_call']) !== ''
         ? strtoupper(trim((string)$cfg['spothole_cluster_call'])) : $de;
     $included = isset($cfg['spothole_cluster_password'])
-        && (string)$cfg['spothole_cluster_password'] !== ''
+        && fpspot_secret_trim($cfg['spothole_cluster_password']) !== ''
         && fpspot_spothole_base_call($cred)
             === fpspot_spothole_base_call($de);
     return array($included, $cred);
@@ -874,7 +966,7 @@ function fpspot_spothole_payload($spot, $deCall, $cfg, $now = null) {
             'upstream_credentials' => array('Cluster' => array(
                 'home_node' => trim((string)$cfg['spothole_home_node']),
                 'callsign' => $cred,
-                'password' => (string)$cfg['spothole_cluster_password'],
+                'password' => fpspot_secret_trim($cfg['spothole_cluster_password']),
             )),
         );
     }
@@ -887,18 +979,34 @@ function fpspot_spothole_headers($cfg) {
         'User-Agent: FlyingPigsSpot/1.0 (Flying Pigs QRP Club spotting page; https://fpqrp.org/spot/)',
     );
     if (isset($cfg['spothole_api_key'])
-        && (string)$cfg['spothole_api_key'] !== '')
-        $headers[] = 'X-API-Key: ' . (string)$cfg['spothole_api_key'];
+        && fpspot_secret_header_value($cfg['spothole_api_key']) !== '')
+        $headers[] = 'X-API-Key: '
+            . fpspot_secret_header_value($cfg['spothole_api_key']);
     return $headers;
 }
 // Secrets must never reach the relay log, even if a server
 // error body echoes them back at us.
 function fpspot_spothole_redact($text, $cfg) {
     foreach (array('spothole_api_key','spothole_cluster_password') as $k) {
-        if (isset($cfg[$k]) && (string)$cfg[$k] !== '')
-            $text = str_replace((string)$cfg[$k], '[redacted]', (string)$text);
+        if (!isset($cfg[$k])) continue;
+        foreach (array_unique(array((string)$cfg[$k],
+                fpspot_secret_trim($cfg[$k]),
+                fpspot_secret_header_value($cfg[$k]))) as $secret) {
+            if ($secret !== '')
+                $text = str_replace($secret, '[redacted]', (string)$text);
+        }
     }
     return (string)$text;
+}
+// Diagnostic for a rejected spot: payload size + key names
+// only (no values, no secrets), so the log proves what shape
+// was POSTed when a server claims fields were missing.
+function fpspot_spothole_payload_diag($payload, $body) {
+    $spotKeys = isset($payload['spot']) && is_array($payload['spot'])
+        ? implode(',', array_keys($payload['spot'])) : '';
+    return ' [payload ' . strlen((string)$body) . ' bytes; keys '
+        . implode(',', array_keys((array)$payload))
+        . '; spot keys ' . $spotKeys . ']';
 }
 // Submit one spot. Returns [status, detail]:
 // sent|rejected|failed. Never throws, never logs secrets.
@@ -906,15 +1014,20 @@ function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
         $http = null) {
     if ($http === null) $http = 'fpspot_dxsummit_http'; // generic HTTPS
     if (!isset($cfg['spothole_api_key'])
-        || (string)$cfg['spothole_api_key'] === '')
+        || fpspot_secret_header_value($cfg['spothole_api_key']) === '')
         return array('failed', 'Spothole API key not configured - '
             . 'set it in admin relay settings (key is issued by the '
             . 'Spothole server owner); spot not sent.');
     list($payload, $upstream) =
         fpspot_spothole_payload($spot, $deCall, $cfg, $now);
     $de = $payload['spot']['de_call'];
+    $json = json_encode($payload);
+    if ($json === false || $json === '')
+        return array('failed', 'Spothole payload could not be '
+            . 'JSON-encoded (' . json_last_error_msg()
+            . '); spot not sent.');
     list($code, $resp, $err) = call_user_func($http, 'POST',
-        fpspot_spothole_url(), json_encode($payload),
+        fpspot_spothole_url(), $json,
         fpspot_spothole_headers($cfg), 8);
     $code = (int)$code;
     $body = fpspot_spothole_redact((string)$resp, $cfg);
@@ -935,6 +1048,7 @@ function fpspot_spothole_submit($spot, $deCall, $cfg, $now = null,
         return array('rejected', 'Spothole rejected the spot as ' . $de
             . ' (HTTP ' . $code . '): '
             . fpspot_cluster_quote($body !== '' ? $body : '(empty body)', 160)
+            . fpspot_spothole_payload_diag($payload, $json)
             . '; spot not sent.');
     $what = $err !== '' ? $err : ($body !== '' ? $body : '(empty body)');
     return array('failed', 'Spothole POST failed (HTTP '
@@ -997,14 +1111,14 @@ function fpspot_spothole_test($spot, $deCall, $cfg, $http = null) {
     if ($http === null) $http = 'fpspot_dxsummit_http';
     $de = fpspot_normalise_callsign($deCall);
     $keySet = isset($cfg['spothole_api_key'])
-        && (string)$cfg['spothole_api_key'] !== '';
+        && fpspot_secret_header_value($cfg['spothole_api_key']) !== '';
     list($upstream, $cred) = fpspot_spothole_upstream($cfg, $de);
     $credNote = $upstream
         ? 'upstream Cluster credentials set (home node '
             . trim((string)$cfg['spothole_home_node'])
             . ', callsign ' . $cred . ')'
         : ((isset($cfg['spothole_cluster_password'])
-                && (string)$cfg['spothole_cluster_password'] !== '')
+                && fpspot_secret_trim($cfg['spothole_cluster_password']) !== '')
             ? 'upstream Cluster credential mismatch (callsign ' . $cred
                 . ' base does not match spotter ' . $de
                 . ' - fixed spotter mode needed for upstream)'

@@ -171,7 +171,7 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       issued by the Spothole server owner (M0TRT).</p>
     <label class="spothole-field">Spothole API key
       <input type="password" name="spothole_api_key" value="" autocomplete="new-password"
-        placeholder="<?php echo $relay['spothole_api_key'] !== '' ? '(set - blank keeps it)' : '(none set - required for Spothole relay)'; ?>">
+        placeholder="<?php echo trim((string)$relay['spothole_api_key']) !== '' ? '(set - blank keeps it)' : '(none set - required for Spothole relay)'; ?>">
       <span class="fineprint">Write-only: never displayed or logged.
       Blank keeps the current key.</span></label>
     <label class="check spothole-field"><input type="checkbox" name="clear_spothole_api_key" value="1">
@@ -190,7 +190,7 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
       spotter call (fixed W8PIG mode for upstream).</span></label>
     <label class="spothole-field">Spothole cluster password
       <input type="password" name="spothole_cluster_password" value="" autocomplete="new-password"
-        placeholder="<?php echo $relay['spothole_cluster_password'] !== '' ? '(set - blank keeps it)' : '(none set - Spothole only, no upstream)'; ?>">
+        placeholder="<?php echo trim((string)$relay['spothole_cluster_password']) !== '' ? '(set - blank keeps it)' : '(none set - Spothole only, no upstream)'; ?>">
       <span class="fineprint">Password set on the home node for
       W8PIG. Write-only: never displayed or logged. Blank keeps it.</span></label>
     <label class="check spothole-field"><input type="checkbox" name="clear_spothole_cluster_password" value="1">
