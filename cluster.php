@@ -48,6 +48,82 @@ function fpspot_relay_minutes_since(PDO $pdo, $callsign, $now) {
     if ($last === false || $last === null) return null;
     return ($now - (int)$last) / 60.0;
 }
+// Is this callsign exempt from the relay rate limit?
+// FPSPOT_CLUSTER_RATE_EXEMPT is a comma-separated list,
+// default 'AC9HP' while the relay is being debugged -
+// set it to '' once proven (see config.php). $list is
+// overridable for tests.
+function fpspot_cluster_rate_exempt($callsign, $list = null) {
+    if ($list === null)
+        $list = defined('FPSPOT_CLUSTER_RATE_EXEMPT')
+            ? FPSPOT_CLUSTER_RATE_EXEMPT : '';
+    $call = fpspot_normalise_callsign($callsign);
+    if ($call === '') return false;
+    foreach (explode(',', (string)$list) as $entry) {
+        if (fpspot_normalise_callsign($entry) === $call) return true;
+    }
+    return false;
+}
+// TLS stream-context options for an ssl:// / tls:// host.
+// SNI + peer_name use the bare hostname: without them,
+// virtual-hosted endpoints (e.g. dxc.funkerportal.de:443)
+// fail the handshake and fsockopen reports an empty error.
+function fpspot_cluster_tls_context_options($host, $verify = null) {
+    if ($verify === null)
+        $verify = defined('FPSPOT_CLUSTER_TLS_VERIFY')
+            ? (bool)FPSPOT_CLUSTER_TLS_VERIFY : false;
+    $bare = preg_replace('#^(ssl|tls)://#i', '', trim((string)$host));
+    return array('ssl' => array(
+        'SNI_enabled' => true,
+        'peer_name' => $bare,
+        'verify_peer' => $verify,
+        'verify_peer_name' => $verify,
+        'allow_self_signed' => !$verify,
+    ));
+}
+// Open the cluster socket. Plain hosts: fsockopen as before.
+// ssl:// / tls:// hosts: stream_socket_client with an SNI
+// context (fsockopen gives no SNI control and, on handshake
+// failure, an empty errstr - "failed: (0)", seen live
+// 2026-12-13). On failure returns false and sets $errDetail
+// to a non-empty, human-readable reason (warning text and/or
+// openssl_error_string() drained), never a bare "(0)".
+function fpspot_cluster_connect($host, $port, $timeout, &$errDetail) {
+    $errDetail = '';
+    $errno = 0; $errstr = '';
+    if (preg_match('#^(ssl|tls)://#i', (string)$host)) {
+        $ctx = stream_context_create(
+            fpspot_cluster_tls_context_options($host));
+        $warning = '';
+        set_error_handler(function ($no, $msg) use (&$warning) {
+            $warning = $msg; return true;
+        });
+        $sock = stream_socket_client(
+            trim((string)$host) . ':' . (int)$port,
+            $errno, $errstr, max(1, (int)$timeout),
+            STREAM_CLIENT_CONNECT, $ctx);
+        restore_error_handler();
+        if ($sock) return $sock;
+        $sslErr = '';
+        if (function_exists('openssl_error_string')) {
+            while (($e = openssl_error_string()) !== false)
+                $sslErr = $e; // keep the last (root) error
+        }
+        $parts = array();
+        if (trim((string)$errstr) !== '') $parts[] = trim($errstr);
+        if ($warning !== '') $parts[] = $warning;
+        if ($sslErr !== '') $parts[] = 'OpenSSL: ' . $sslErr;
+        if (!$parts) $parts[] = 'TLS handshake failed (no detail from PHP/OpenSSL - check host, port and FPSPOT_CLUSTER_TLS_VERIFY)';
+        $errDetail = implode('; ', $parts) . ' (' . $errno . ')';
+        return false;
+    }
+    $sock = @fsockopen($host, $port, $errno, $errstr,
+        max(1, (int)$timeout));
+    if ($sock) return $sock;
+    $errDetail = (trim((string)$errstr) !== '' ? trim($errstr)
+        : 'connection failed (no detail from PHP)') . ' (' . $errno . ')';
+    return false;
+}
 function fpspot_relay_log(PDO $pdo, $spot, $status, $detail, $command, $now) {
     $pdo->prepare("INSERT INTO spot_relay_log
         (spot_id, callsign, status, detail, command, created_at)
@@ -195,7 +271,7 @@ function fpspot_cluster_no_session_detail($host, $port, $received) {
 // session (see fpspot_cluster_session_evidence); a silent or
 // TLS-garbage endpoint logs failed, never success. The host
 // may carry an ssl:// or tls:// prefix for TLS-wrapped nodes
-// (common on port 443); fsockopen handles the scheme.
+// (common on port 443); see fpspot_cluster_connect().
 // Never throws; local spot is already saved by caller.
 function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
     $now = $now === null ? time() : (int)$now;
@@ -205,7 +281,8 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
         return array('disabled', 'Spot is on the Flying Pigs page. (DX cluster relay is not switched on yet.)');
     }
     $minInterval = (int)FPSPOT_CLUSTER_MIN_INTERVAL_MIN;
-    $since = fpspot_relay_minutes_since($pdo, $spot['callsign'], $now);
+    $since = fpspot_cluster_rate_exempt($spot['callsign'])
+        ? null : fpspot_relay_minutes_since($pdo, $spot['callsign'], $now);
     if ($since !== null && $since < $minInterval) {
         $wait = (int)ceil($minInterval - $since);
         fpspot_relay_log($pdo, $spot, 'rate_limited',
@@ -220,11 +297,11 @@ function fpspot_cluster_relay(PDO $pdo, $spot, $now = null) {
     $port = (int)FPSPOT_CLUSTER_PORT;
     $loginCall = fpspot_normalise_callsign(FPSPOT_CLUSTER_CALL);
     $password = (string)FPSPOT_CLUSTER_PASSWORD;
-    $errno = 0; $errstr = '';
-    $sock = @fsockopen($host, $port, $errno, $errstr,
-        max(1, (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT));
+    $errDetail = '';
+    $sock = fpspot_cluster_connect($host, $port,
+        (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT, $errDetail);
     if (!$sock) {
-        $detail = 'Connect to ' . $host . ':' . $port . ' failed: ' . $errstr . ' (' . $errno . ')';
+        $detail = 'Connect to ' . $host . ':' . $port . ' failed: ' . $errDetail;
         fpspot_relay_log($pdo, $spot, 'failed', $detail, $command, $now);
         return array('failed', 'Spot is on the Flying Pigs page, but the DX cluster relay failed to connect. An admin can check the relay log.');
     }

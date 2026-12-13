@@ -77,6 +77,23 @@ fpspot_def('FPSPOT_CLUSTER_TEST_MODE', true);
 // Minimum minutes between cluster relays per member (cluster
 // etiquette). The FP page itself updates immediately, always.
 fpspot_def('FPSPOT_CLUSTER_MIN_INTERVAL_MIN', 10);
+// Callsigns exempt from the relay rate limit above,
+// comma-separated (e.g. 'AC9HP' or 'AC9HP,KB9BVN').
+// DEBUGGING AID (2026-12-13): AC9HP is exempt by default
+// while the relay is being brought up, so test spots are
+// not held for 10 minutes between tries. Remove AC9HP /
+// set this to '' in config.local.php once the relay is
+// proven - the limit is cluster etiquette for everyone,
+// Wayne included. Exemption covers relay guards only,
+// never the page's own spot rules.
+fpspot_def('FPSPOT_CLUSTER_RATE_EXEMPT', 'AC9HP');
+// TLS certificate verification for ssl:// / tls:// cluster
+// hosts. Default FALSE: many cluster nodes use self-signed
+// certificates, and spot data is public - the risk of not
+// verifying is node impersonation (spots going to a fake
+// node), not data disclosure. Set true in config.local.php
+// if your node presents a publicly valid certificate.
+fpspot_def('FPSPOT_CLUSTER_TLS_VERIFY', false);
 // Socket timeouts (seconds) - keep short, the page must not hang.
 fpspot_def('FPSPOT_CLUSTER_CONNECT_TIMEOUT', 5);
 fpspot_def('FPSPOT_CLUSTER_READ_TIMEOUT', 3);

@@ -15,6 +15,8 @@ define('FPSPOT_CLUSTER_CALL', 'W8PIG');
 define('FPSPOT_CLUSTER_PASSWORD', '');
 define('FPSPOT_CLUSTER_TEST_MODE', false);
 define('FPSPOT_CLUSTER_MIN_INTERVAL_MIN', 10);
+define('FPSPOT_CLUSTER_RATE_EXEMPT', 'AC9HP'); // debugging default
+define('FPSPOT_CLUSTER_TLS_VERIFY', false);
 define('FPSPOT_CLUSTER_CONNECT_TIMEOUT', 2);
 define('FPSPOT_CLUSTER_READ_TIMEOUT', 2);
 session_save_path($tmp);
@@ -127,17 +129,55 @@ check('mock got login W8PIG', strpos($logText, 'GOT: W8PIG') !== false);
 check('mock got DX command', strpos($logText, 'GOT: DX 7030.0 AC9HP FP 4286 QRP CW 5W IN CQ FP') !== false);
 check('relay logged in DB', fpspot_get_spot($pdo, $s['id'])['relay_status'] === 'sent');
 
-// Rate limit: immediate second relay held
-list($status2, $msg2) = fpspot_cluster_relay($pdo, $s, $now + 60);
-check('relay rate limited', $status2 === 'rate_limited');
+// Rate-exempt (AC9HP, debugging): immediate second relay
+// goes straight through, no 10-minute hold.
 list($proc, $log) = start_mock('ok', 17300, $tmp);
-list($status3) = fpspot_cluster_relay($pdo, $s, $now + 11 * 60);
+list($status2) = fpspot_cluster_relay($pdo, $s, $now + 60);
+proc_close($proc);
+check('rate-exempt AC9HP relay not held', $status2 === 'sent');
+// Non-exempt member: immediate second relay held, then
+// allowed after the interval.
+list($proc, $log) = start_mock('ok', 17300, $tmp);
+list($statusJ) = fpspot_cluster_relay($pdo, relay_spot($pdo, $jav, $now + 60), $now + 60);
+proc_close($proc);
+check('non-exempt first relay sent', $statusJ === 'sent');
+list($status2b, $msg2) = fpspot_cluster_relay($pdo,
+    relay_spot($pdo, $jav, $now + 120), $now + 120);
+check('relay rate limited', $status2b === 'rate_limited');
+list($proc, $log) = start_mock('ok', 17300, $tmp);
+list($status3) = fpspot_cluster_relay($pdo,
+    relay_spot($pdo, $jav, $now + 60 + 11 * 60), $now + 60 + 11 * 60);
 proc_close($proc);
 check('relay allowed after interval', $status3 === 'sent');
+// Exempt-list parsing unit checks.
+check('exempt: AC9HP in default list', fpspot_cluster_rate_exempt('AC9HP'));
+check('exempt: case-insensitive', fpspot_cluster_rate_exempt('ac9hp'));
+check('exempt: K0DOG not exempt', !fpspot_cluster_rate_exempt('K0DOG'));
+check('exempt: empty list exempts nobody',
+    !fpspot_cluster_rate_exempt('AC9HP', ''));
+check('exempt: multi-entry with spaces',
+    fpspot_cluster_rate_exempt('KB9BVN', 'AC9HP, KB9BVN'));
+check('exempt: partial call no match',
+    !fpspot_cluster_rate_exempt('AC9H', 'AC9HP'));
+// TLS context construction: SNI/peer_name bare host, verify
+// flags follow the config constant / explicit argument.
+$tlsOpts = fpspot_cluster_tls_context_options('ssl://dxc.example.org');
+check('tls ctx: SNI enabled', $tlsOpts['ssl']['SNI_enabled'] === true);
+check('tls ctx: peer_name is bare host',
+    $tlsOpts['ssl']['peer_name'] === 'dxc.example.org');
+check('tls ctx: verify off by default, self-signed allowed',
+    $tlsOpts['ssl']['verify_peer'] === false
+    && $tlsOpts['ssl']['verify_peer_name'] === false
+    && $tlsOpts['ssl']['allow_self_signed'] === true);
+$tlsOptsV = fpspot_cluster_tls_context_options('tls://dxc.example.org', true);
+check('tls ctx: verify on when configured',
+    $tlsOptsV['ssl']['verify_peer'] === true
+    && $tlsOptsV['ssl']['verify_peer_name'] === true
+    && $tlsOptsV['ssl']['allow_self_signed'] === false);
 
 // Connection refused (nothing listening)
 list($status4, $msg4) = fpspot_cluster_relay($pdo,
-    relay_spot($pdo, $jav, $now), $now);
+    relay_spot($pdo, $jav, $now + 1800), $now + 1800);
 check('relay refused = failed, non-fatal', $status4 === 'failed' && $msg4 !== '');
 
 // Hang/silent: node accepts but never prompts. Must finish

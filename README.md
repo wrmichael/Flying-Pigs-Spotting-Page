@@ -155,6 +155,17 @@ Safety rails, all deliberate:
 - **Rate limit:** one cluster relay per member per 10 minutes
   (configurable). The FP page itself updates immediately, always —
   only the cluster copy is held, and the member is told.
+  `FPSPOT_CLUSTER_RATE_EXEMPT` (comma-separated callsigns) skips
+  this guard; it defaults to `AC9HP` as a debugging aid while the
+  relay is being brought up — **remove AC9HP / set it to `''` in
+  `config.local.php` once the relay is proven.**
+- **TLS nodes:** an `ssl://`/`tls://` host (often port 443, handy
+  when hosting blocks telnet ports) connects with SNI for the bare
+  hostname. Certificate verification defaults **off**
+  (`FPSPOT_CLUSTER_TLS_VERIFY`, set `true` in `config.local.php` to
+  enable): many nodes use self-signed certificates and spot data is
+  public — the risk is node impersonation, not disclosure. Connect
+  failures log the real PHP/OpenSSL error, never a bare `(0)`.
 - **Failures are non-fatal.** Short socket timeouts; if the node is
   unreachable the spot still stands on the FP page, the member sees
   that the relay failed, and the detail lands in the admin relay log.
