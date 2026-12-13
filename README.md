@@ -179,7 +179,9 @@ Safety rails, all deliberate:
 ### Admin relay settings (spot/admin.php) — no file edits needed
 
 Admins manage the relay live on **spot/admin.php → DX cluster relay
-settings**: enabled on/off, test mode on/off, **transport**
+settings** (settings panels collapse by clicking their heading;
+open/closed is remembered per panel in the browser): enabled
+on/off, test mode on/off, **transport**
 (telnet / DX Summit), host (plain, or
 `ssl://`/`tls://` prefixed), port, **spotter mode**, fixed callsign,
 node password (write-only — blank keeps it, never displayed or

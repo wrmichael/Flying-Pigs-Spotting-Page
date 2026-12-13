@@ -573,5 +573,20 @@ check('psk+cluster digi merge one row', $acCount === 1 && $acMerge
 check('specific FT8 mode beats FT8/FT4', $acMerge && $acMerge['mode'] === 'FT8');
 
 
+// Admin settings panels collapsible (<details> + localStorage);
+// active spots / relay log / recent stay plain visible sections.
+$adminHtml = file_get_contents(dirname(__DIR__) . '/admin.php');
+check('admin relay+feeds panels collapsible, default open',
+    strpos($adminHtml, '<details class="panel admin-collapse" data-panel="relay-settings" open>') !== false
+    && strpos($adminHtml, 'data-panel="inbound-feeds" open>') !== false
+    && substr_count($adminHtml, '</details>') === 2);
+check('admin collapse state remembered per panel',
+    strpos($adminHtml, "'fpspot_admin_panel_'") !== false
+    && strpos($adminHtml, "addEventListener('toggle'") !== false);
+check('admin log/active panels not collapsible',
+    strpos($adminHtml, '<section class="panel">' . "\n  <h2>Active spots") !== false
+    && strpos($adminHtml, '<section class="panel">' . "\n  <h2>Cluster relay log") !== false);
+
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail ? 1 : 0);

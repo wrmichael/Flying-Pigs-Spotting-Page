@@ -112,8 +112,8 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
 <p><a href="index.php">&larr; Spotting page</a></p>
 
 
-<section class="panel">
-  <h2>DX cluster relay settings</h2>
+<details class="panel admin-collapse" data-panel="relay-settings" open>
+  <summary><h2>DX cluster relay settings</h2></summary>
   <p class="fineprint">Saved settings live in the shared database
   (<code>spot_cluster_settings</code>) and override
   <code>config.local.php</code>; Pork Hunt / Flying Pig Chase
@@ -195,10 +195,10 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
     <button type="submit" name="action" value="relay_reset" class="danger">Reset to config defaults</button>
     <span class="fineprint">Deletes the saved DB settings; config.local.php values take over again.</span>
   </form>
-</section>
+</details>
 
-<section class="panel">
-  <h2>Inbound feeds (Piggies in the Wild)</h2>
+<details class="panel admin-collapse" data-panel="inbound-feeds" open>
+  <summary><h2>Inbound feeds (Piggies in the Wild)</h2></summary>
   <?php $psk = fpspot_psk_status($pdo);
         $extLast = fpspot_meta_get($pdo, 'external_last_fetch');
         $extErr = fpspot_meta_get($pdo, 'external_last_error'); ?>
@@ -219,7 +219,7 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
   (their guidance, enforced in code). If PSK rows never appear in the
   Wild table, check this status first; the kill switch is
   <code>FPSPOT_PSK_ENABLED</code> in config.local.php.</p>
-</section>
+</details>
 
 <section class="panel">
   <h2>Active spots (<?php echo count($active); ?>)</h2>
@@ -275,6 +275,19 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
   </table>
 </section>
 <script>
+// Collapsible settings panels: native <details>, open/closed
+// remembered per panel. Default open (markup) on first visit;
+// without JS they still collapse/expand, just unremembered.
+document.querySelectorAll('details.admin-collapse').forEach(function (d) {
+  var key = 'fpspot_admin_panel_' + d.getAttribute('data-panel');
+  try {
+    var saved = localStorage.getItem(key);
+    if (saved !== null) d.open = saved === '1';
+  } catch (e) {}
+  d.addEventListener('toggle', function () {
+    try { localStorage.setItem(key, d.open ? '1' : '0'); } catch (e) {}
+  });
+});
 // Grey out telnet-only fields when DX Summit transport is chosen.
 (function () {
   var sel = document.getElementById('relay-transport');
