@@ -458,6 +458,16 @@ function fpspot_my_active_spot(PDO $pdo, $user, $now = null) {
     $row = $stmt->fetch();
     return $row ? $row : null;
 }
+// Public my_spot for api.php poll: null when logged out or
+// the spot has expired/QRT'd, else the public spot shape
+// (incl. minutes_left). Lets an open tab notice expiry and
+// reset its spot panel instead of claiming 'still listed'.
+function fpspot_api_my_spot(PDO $pdo, $user, $now = null) {
+    if (!$user) return null;
+    $now = $now === null ? time() : (int)$now;
+    $row = fpspot_my_active_spot($pdo, $user, $now);
+    return $row ? fpspot_public_spot($row, $now) : null;
+}
 function fpspot_prune(PDO $pdo, $now = null) {
     $days = (int)FPSPOT_HISTORY_DAYS;
     if ($days <= 0) return;

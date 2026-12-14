@@ -109,12 +109,10 @@ $shared = fpspot_is_shared();
   <h2>Spot yourself, <?php echo fpspot_h($user['call']); ?><?php
     echo $user['is_javelina'] ? ' <span class="badge">Javelina</span>'
         : ' <span class="badge">FP ' . fpspot_fpn($user['fpn']) . '</span>'; ?></h2>
-  <?php if ($mySpot): ?>
-  <p class="notice">You're currently listed on
+  <p class="notice" id="my-spot-notice"<?php echo $mySpot ? '' : ' hidden'; ?>><?php if ($mySpot): ?>You're currently listed on
     <?php echo fpspot_h(rtrim(rtrim(number_format((float)$mySpot['freq_khz'], 1, '.', ''), '0'), '.')); ?> kHz
     (<?php echo fpspot_h($mySpot['band'] . ' ' . $mySpot['mode']); ?>).
-    Spot again to QSY / extend, or QRT to come off the list.</p>
-  <?php endif; ?>
+    Spot again to QSY / extend, or QRT to come off the list.<?php endif; ?></p>
   <form method="post" class="grid spot-grid">
     <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
     <input type="hidden" name="action" value="spot">
@@ -151,16 +149,14 @@ $shared = fpspot_is_shared();
       <input name="comment" maxlength="80" autocomplete="off"
              placeholder="CQ FP, calling CQ" value="<?php echo $mySpot ? fpspot_h($mySpot['comment']) : ''; ?>">
     </label>
-    <button type="submit" class="primary"><?php echo $mySpot ? 'Update my spot (QSY)' : 'Spot me'; ?></button>
+    <button type="submit" class="primary" id="spot-submit"><?php echo $mySpot ? 'Update my spot (QSY)' : 'Spot me'; ?></button>
   </form>
   <div class="spot-actions">
-  <?php if ($mySpot): ?>
-  <form method="post" class="inline">
+  <form method="post" class="inline" id="qrt-form"<?php echo $mySpot ? '' : ' hidden'; ?>>
     <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
     <input type="hidden" name="action" value="qrt">
     <button type="submit" class="danger">QRT - remove my spot</button>
   </form>
-  <?php endif; ?>
   <form method="post" class="inline">
     <input type="hidden" name="csrf" value="<?php echo fpspot_h($csrf); ?>">
     <input type="hidden" name="action" value="logout">

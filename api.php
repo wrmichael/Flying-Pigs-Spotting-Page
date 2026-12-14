@@ -18,6 +18,9 @@ try {
         $sty[] = fpspot_public_spot($row, $now);
     }
     $wild = fpspot_wild_spots($pdo, $band, $now);
+    // Logged-in user's own spot (null if none/expired) so an
+    // open tab can reset its spot panel when the spot expires.
+    $user = fpspot_current_user($pdo);
     echo json_encode(array(
         'ok' => true, 'now_utc' => gmdate('H:i'),
         'sty' => $sty, 'sty_count' => count($sty),
@@ -27,6 +30,8 @@ try {
         'psk_enabled' => (bool)(FPSPOT_EXTERNAL_ENABLED && FPSPOT_PSK_ENABLED),
         'psk_updated_utc' => $pskLastFetch ? gmdate('H:i', $pskLastFetch) : null,
         'external_window_min' => (int)FPSPOT_EXTERNAL_WINDOW_MIN,
+        'logged_in' => $user !== null,
+        'my_spot' => fpspot_api_my_spot($pdo, $user, $now),
     ));
 } catch (Exception $e) {
     http_response_code(500);

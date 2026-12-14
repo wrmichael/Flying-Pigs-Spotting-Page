@@ -196,6 +196,37 @@
     });
     wildEl.innerHTML = table(headers, rows);
   }
+  // --- own spot panel: keep in sync with the server so an
+  // expired spot stops claiming 'still listed' in an open tab
+  // (KG5ZID report). Only notice/button/QRT visibility change;
+  // form field values are never touched while typing. ---
+  var myNotice = document.getElementById('my-spot-notice');
+  var spotSubmit = document.getElementById('spot-submit');
+  var qrtForm = document.getElementById('qrt-form');
+  function panelState(mySpot) {
+    return mySpot
+      ? { noticeHidden: false, qrtHidden: false,
+          submitLabel: 'Update my spot (QSY)',
+          notice: "You're currently listed on " + fmtFreq(mySpot.freq_khz) +
+            ' kHz (' + mySpot.band + ' ' + mySpot.mode + '), ' +
+            mySpot.minutes_left + ' min left. ' +
+            'Spot again to QSY / extend, or QRT to come off the list.' }
+      : { noticeHidden: true, qrtHidden: true,
+          submitLabel: 'Spot me', notice: '' };
+  }
+  function updateMySpotPanel(data) {
+    if (!data || !data.logged_in || !('my_spot' in data)) return;
+    if (!myNotice && !spotSubmit && !qrtForm) return;
+    var st = panelState(data.my_spot || null);
+    if (myNotice) {
+      myNotice.hidden = st.noticeHidden;
+      if (!st.noticeHidden) myNotice.textContent = st.notice;
+    }
+    if (spotSubmit) spotSubmit.textContent = st.submitLabel;
+    if (qrtForm) qrtForm.hidden = st.qrtHidden;
+  }
+  if (typeof window !== 'undefined')
+    window.FPSpotPanel = { panelState: panelState };
   function poll() {
     fetch('api.php' + (band ? '?band=' + encodeURIComponent(band) : ''),
       { cache: 'no-store' })
@@ -206,6 +237,7 @@
         updEl.textContent = 'Updated ' + data.now_utc + ' UTC.';
         renderSty(data.sty || []);
         renderWild(data.wild || [], data);
+        updateMySpotPanel(data);
       })
       .catch(function () { /* keep last good lists on a blip */ });
   }
@@ -274,5 +306,13 @@
     });
   }
   poll();
+  // Returning to a stale tab (bfcache restore / refocus):
+  // re-poll at once instead of waiting out the interval.
+  window.addEventListener('pageshow', function (ev) {
+    if (ev.persisted) poll();
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) poll();
+  });
   setInterval(poll, Math.max(10, window.FPSPOT_POLL_SECONDS || 30) * 1000);
 })();

@@ -1043,5 +1043,29 @@ check('admin log/active panels not collapsible',
     && strpos($adminHtml, '<section class="panel">' . "\n  <h2>Cluster relay log") !== false);
 
 
+// KG5ZID stale-panel report: api my_spot active then expired
+$hardy = array('call' => 'KG5ZID', 'fpn' => -4195,
+    'is_javelina' => false, 'name' => 'Hardy', 'state' => 'TX');
+$t0 = $now + 100000;
+list($hSpot) = fpspot_save_spot($pdo, $hardy, 10106.7, 'CW', 5, '', 10, $t0);
+$hApi = fpspot_api_my_spot($pdo, $hardy, $t0 + 60);
+check('api my_spot active with minutes_left',
+    $hSpot && $hApi && $hApi['callsign'] === 'KG5ZID'
+    && $hApi['minutes_left'] === 9 && $hApi['fpn'] === -4195);
+check('api my_spot null after expiry (stale tab resets)',
+    fpspot_api_my_spot($pdo, $hardy, $t0 + 3600) === null);
+check('api my_spot null when logged out',
+    fpspot_api_my_spot($pdo, null, $t0) === null);
+$indexHtml = file_get_contents(dirname(__DIR__) . '/index.php');
+check('spot panel ids for poll sync',
+    strpos($indexHtml, 'id="my-spot-notice"') !== false
+    && strpos($indexHtml, 'id="spot-submit"') !== false
+    && strpos($indexHtml, 'id="qrt-form"') !== false);
+$spotJs = file_get_contents(dirname(__DIR__) . '/assets/spot.js');
+check('poll updates panel + pageshow refocus re-poll',
+    strpos($spotJs, 'updateMySpotPanel(data)') !== false
+    && strpos($spotJs, "addEventListener('pageshow'") !== false
+    && strpos($spotJs, 'ev.persisted') !== false);
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail ? 1 : 0);
