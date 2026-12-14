@@ -65,6 +65,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ? (string)$_POST['spothole_cluster_password'] : '',
                 'clear_spothole_cluster_password' =>
                     isset($_POST['clear_spothole_cluster_password']) ? 1 : 0,
+                'discord_enabled' =>
+                    isset($_POST['discord_enabled']) ? 1 : 0,
+                'discord_webhook_url' =>
+                    isset($_POST['discord_webhook_url'])
+                    ? (string)$_POST['discord_webhook_url'] : '',
+                'clear_discord_webhook_url' =>
+                    isset($_POST['clear_discord_webhook_url']) ? 1 : 0,
+                'discord_events' => isset($_POST['discord_events'])
+                    ? $_POST['discord_events'] : 'new_qsy',
             );
             if ($_POST['action'] === 'relay_save') {
                 list($st, $msg, $relayForm) =
@@ -233,6 +242,29 @@ $log = $pdo->query("SELECT * FROM spot_relay_log ORDER BY id DESC LIMIT 50")->fe
     <label class="check telnet-field"><input type="checkbox" name="tls_verify" value="1"
       <?php echo $relayForm['tls_verify'] ? 'checked' : ''; ?>>
       Verify TLS certificate (ssl:// hosts; off allows self-signed node certs)</label>
+    <h3>Discord webhook relay</h3>
+    <p class="fineprint">Posts Sty self-spots (and hunt/chase
+    Spot &rsquo;em) to a Discord channel. In Discord: channel
+    Settings &rarr; Integrations &rarr; Webhooks &rarr; New
+    Webhook, copy its URL and paste it here. Independent of the
+    cluster relay above.</p>
+    <label class="check"><input type="checkbox" name="discord_enabled" value="1"
+      <?php echo !empty($relayForm['discord_enabled']) ? 'checked' : ''; ?>>
+      Discord relay enabled</label>
+    <label>Discord webhook URL
+      <input type="password" name="discord_webhook_url" value="" autocomplete="new-password"
+        placeholder="<?php echo trim((string)$relay['discord_webhook_url']) !== '' ? '(set - blank keeps it)' : '(none set)'; ?>">
+      <span class="fineprint">Write-only: never displayed or logged.
+      Blank keeps the current URL. Treat it like a password -
+      anyone holding it can post to the channel.</span></label>
+    <label class="check"><input type="checkbox" name="clear_discord_webhook_url" value="1">
+      Clear saved Discord webhook URL</label>
+    <label>Post which events
+      <select name="discord_events">
+        <option value="new"<?php echo $relayForm['discord_events'] === 'new' ? ' selected' : ''; ?>>New spots only</option>
+        <option value="new_qsy"<?php echo $relayForm['discord_events'] === 'new_qsy' ? ' selected' : ''; ?>>New spots + QSY</option>
+        <option value="new_qsy_qrt"<?php echo $relayForm['discord_events'] === 'new_qsy_qrt' ? ' selected' : ''; ?>>New spots + QSY + QRT</option>
+      </select></label>
     <div>
       <button type="submit" name="action" value="relay_save" class="primary">Save relay settings</button>
       <button type="submit" name="action" value="relay_test">Test connection</button>

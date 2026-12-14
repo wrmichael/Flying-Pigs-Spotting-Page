@@ -462,3 +462,18 @@ tests/           run-tests.php, http-test.sh, filter-test.js,
 ```
 
 73, and see you on the list — W8PIG
+
+## Discord webhook relay
+
+Sty self-spots can also post to a Discord channel. In Discord:
+channel Settings → Integrations → Webhooks → New Webhook, copy
+the URL, then paste it on **spot/admin.php → DX cluster relay
+settings → Discord webhook relay** and tick enable. Events:
+new spots only, new + QSY (default), or new + QSY + QRT.
+Hunt/chase "Spot 'em" posts the same format using the same
+settings. The webhook URL is a secret: write-only in admin,
+never displayed or logged; mentions are disabled
+(`allowed_mentions: parse []`) so comments can't ping
+@everyone. Independent of the cluster relay. Identical
+messages are deduped for 60 seconds; results land in the
+relay log as `discord_sent` / `discord_failed`.

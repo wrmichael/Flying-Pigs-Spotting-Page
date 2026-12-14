@@ -27,10 +27,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!$user) {
             $error = 'Log in first to spot yourself.';
         } elseif ($action === 'qrt') {
-            $notice = fpspot_end_spot($pdo, $user)
-                ? 'QRT noted - you are off the list. 73!'
-                : 'You had no active spot to remove.';
+            $prevSpot = fpspot_my_active_spot($pdo, $user);
+            if (fpspot_end_spot($pdo, $user)) {
+                $notice = 'QRT noted - you are off the list. 73!';
+                if ($prevSpot) fpspot_discord_post(
+                    $pdo, $prevSpot, 'qrt');
+            } else {
+                $notice = 'You had no active spot to remove.';
+            }
         } else {
+            $prevSpot = fpspot_my_active_spot($pdo, $user);
             list($spot, $err) = fpspot_save_spot($pdo, $user,
                 isset($_POST['freq_khz']) ? $_POST['freq_khz'] : '',
                 isset($_POST['mode']) ? $_POST['mode'] : 'CW',
@@ -41,6 +47,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $error = $err;
             } else {
                 list($relayStatus, $relayMsg) = fpspot_cluster_relay($pdo, $spot);
+                list($discordStatus, $discordMsg) = fpspot_discord_post(
+                    $pdo, $spot, $prevSpot ? 'qsy' : 'new');
+                if ($discordMsg !== '') $relayMsg .= ' ' . $discordMsg;
                 $notice = 'You are on the list on ' . rtrim(rtrim(number_format((float)$spot['freq_khz'], 1, '.', ''), '0'), '.')
                     . ' kHz (' . $spot['band'] . ' ' . $spot['mode'] . ') for '
                     . (int)$spot['duration_min'] . ' minutes. ' . $relayMsg;

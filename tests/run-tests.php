@@ -1067,5 +1067,109 @@ check('poll updates panel + pageshow refocus re-poll',
     && strpos($spotJs, "addEventListener('pageshow'") !== false
     && strpos($spotJs, 'ev.persisted') !== false);
 
+// Discord webhook relay (mock HTTP, never a real webhook)
+$dcUrl = 'https://discord.com/api/webhooks/123456789/test-token_ABC-123';
+check('discord webhook URL validation',
+    fpspot_discord_valid_webhook_url($dcUrl)
+    && fpspot_discord_valid_webhook_url(
+        'https://discordapp.com/api/webhooks/42/abc')
+    && !fpspot_discord_valid_webhook_url(
+        'http://discord.com/api/webhooks/42/abc')
+    && !fpspot_discord_valid_webhook_url(
+        'https://evil.example/api/webhooks/42/abc')
+    && !fpspot_discord_valid_webhook_url(
+        'https://discord.com/api/webhooks/42/abc?wait=true')
+    && !fpspot_discord_valid_webhook_url(''));
+$dcSpot = array('id'=>null,'callsign'=>'AC9HP','fpn'=>-4286,
+    'state'=>'IN','freq_khz'=>7030.1,'mode'=>'CW','power_w'=>5,
+    'comment'=>'CQ FP @everyone');
+$dcPayload = fpspot_discord_payload($dcSpot, 'new');
+check('discord payload: username, mentions disabled, format',
+    $dcPayload['username'] === 'W8PIG Spots'
+    && $dcPayload['allowed_mentions'] === array('parse'=>array())
+    && strpos($dcPayload['content'],
+        'AC9HP (FP -4286, IN) on 7030.1 kHz CW, 5W') !== false
+    && strpos($dcPayload['content'], 'https://fpqrp.org/spot/') !== false);
+$dcCfg = array('discord_enabled'=>true,
+    'discord_webhook_url'=>$dcUrl,'discord_events'=>'new_qsy');
+$dcCalls = array();
+$dcHttp = function($m,$u,$b,$h,$t) use (&$dcCalls) {
+    $dcCalls[] = array($m,$u,$b,$h); return array(204,'',''); };
+list($dcSt) = fpspot_discord_post($pdo,$dcSpot,'new',$now+200000,
+    $dcHttp,$dcCfg);
+check('discord post sent via mock webhook', $dcSt === 'discord_sent'
+    && count($dcCalls) === 1 && $dcCalls[0][1] === $dcUrl
+    && strpos($dcCalls[0][2], '"allowed_mentions":{"parse":[]}') !== false);
+list($dcSt2) = fpspot_discord_post($pdo,$dcSpot,'new',$now+200030,
+    $dcHttp,$dcCfg);
+check('discord dedupe identical within 60s', $dcSt2 === 'deduped'
+    && count($dcCalls) === 1);
+$dcOff = $dcCfg; $dcOff['discord_enabled'] = false;
+list($dcSt3) = fpspot_discord_post($pdo,$dcSpot,'new',$now+200100,
+    $dcHttp,$dcOff);
+check('discord disabled = no post', $dcSt3 === 'disabled'
+    && count($dcCalls) === 1);
+list($dcSt4) = fpspot_discord_post($pdo,$dcSpot,'qrt',$now+200100,
+    $dcHttp,$dcCfg);
+check('discord QRT skipped unless new_qsy_qrt', $dcSt4 === 'skipped'
+    && count($dcCalls) === 1);
+$dcCfgQrt = $dcCfg; $dcCfgQrt['discord_events'] = 'new_qsy_qrt';
+list($dcSt5) = fpspot_discord_post($pdo,$dcSpot,'qrt',$now+200100,
+    $dcHttp,$dcCfgQrt);
+check('discord QRT posts when enabled in events',
+    $dcSt5 === 'discord_sent' && count($dcCalls) === 2
+    && strpos($dcCalls[1][2], 'QRT') !== false);
+$dcFailHttp = function($m,$u,$b,$h,$t) use ($dcUrl) {
+    return array(404, 'unknown webhook ' . $dcUrl, ''); };
+$dcSpot2 = $dcSpot; $dcSpot2['freq_khz'] = 14060;
+list($dcSt6) = fpspot_discord_post($pdo,$dcSpot2,'new',$now+200200,
+    $dcFailHttp,$dcCfg);
+$dcLog = $pdo->query("SELECT detail FROM spot_relay_log
+    WHERE status='discord_failed' ORDER BY id DESC LIMIT 1")
+    ->fetchColumn();
+check('discord failure logged, webhook URL/token redacted',
+    $dcSt6 === 'discord_failed' && $dcLog
+    && strpos($dcLog, 'test-token') === false
+    && strpos($dcLog, 'discord.com/api/webhooks') === false);
+$dcAllLog = implode(' ', $pdo->query(
+    "SELECT detail FROM spot_relay_log WHERE status LIKE 'discord%'")
+    ->fetchAll(PDO::FETCH_COLUMN));
+check('discord log never contains webhook token',
+    strpos($dcAllLog, 'test-token') === false);
+// Settings round-trip: write-only webhook
+list($dcSaveSt,, $dcSaved) = fpspot_cluster_save_settings($pdo,
+    $wayne, array('enabled'=>0,'test_mode'=>1,'transport'=>'spothole',
+        'host'=>'','port'=>7300,'spotter_mode'=>'fixed',
+        'fixed_call'=>'W8PIG','password'=>'','min_interval'=>10,
+        'rate_exempt'=>'','discord_enabled'=>1,
+        'discord_webhook_url'=>$dcUrl,'discord_events'=>'new_qsy_qrt'));
+check('discord settings saved in shared DB',
+    $dcSaveSt === 'saved' && $dcSaved['discord_enabled'] === true
+    && $dcSaved['discord_events'] === 'new_qsy_qrt'
+    && $dcSaved['discord_webhook_url'] === $dcUrl);
+list(,, $dcSaved2) = fpspot_cluster_save_settings($pdo, $wayne,
+    array('enabled'=>0,'test_mode'=>1,'transport'=>'spothole',
+        'host'=>'','port'=>7300,'spotter_mode'=>'fixed',
+        'fixed_call'=>'W8PIG','password'=>'','min_interval'=>10,
+        'rate_exempt'=>'','discord_enabled'=>1,
+        'discord_webhook_url'=>'','discord_events'=>'new'));
+check('blank discord webhook keeps stored URL',
+    $dcSaved2['discord_webhook_url'] === $dcUrl
+    && $dcSaved2['discord_events'] === 'new');
+list($dcBadSt, $dcBadMsg) = fpspot_cluster_save_settings($pdo,
+    $wayne, array('enabled'=>0,'test_mode'=>1,'transport'=>'spothole',
+        'host'=>'','port'=>7300,'spotter_mode'=>'fixed',
+        'fixed_call'=>'W8PIG','password'=>'','min_interval'=>10,
+        'rate_exempt'=>'','discord_enabled'=>1,
+        'discord_webhook_url'=>'https://evil.example/hook/secret123',
+        'discord_events'=>'new'));
+check('bad discord webhook rejected, value not echoed',
+    $dcBadSt === 'invalid'
+    && strpos($dcBadMsg, 'secret123') === false);
+check('admin discord fields write-only',
+    strpos($adminHtml, 'name="discord_webhook_url"') !== false
+    && strpos($adminHtml, "value=\"<?php echo fpspot_h(\$relayForm['discord_webhook_url'])") === false);
+
+
 echo "\n$pass passed, $fail failed\n";
 exit($fail ? 1 : 0);

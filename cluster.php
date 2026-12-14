@@ -296,7 +296,8 @@ function fpspot_cluster_setting_keys() {
         'spotter_mode','fixed_call','password','min_interval',
         'rate_exempt','tls_verify','spothole_api_key',
         'spothole_home_node','spothole_cluster_call',
-        'spothole_cluster_password');
+        'spothole_cluster_password','discord_enabled',
+        'discord_webhook_url','discord_events');
 }
 function fpspot_cluster_config_defaults() {
     return array(
@@ -330,6 +331,15 @@ function fpspot_cluster_config_defaults() {
         'spothole_cluster_password' =>
             defined('FPSPOT_SPOTHOLE_CLUSTER_PASSWORD')
             ? fpspot_secret_trim(FPSPOT_SPOTHOLE_CLUSTER_PASSWORD) : '',
+        // Discord webhook relay (Sty self-spots + hunt Spot 'em
+        // to a Discord channel). Webhook URL is a secret: admin
+        // DB / config.local.php only, write-only, never logged.
+        'discord_enabled' => defined('FPSPOT_DISCORD_ENABLED')
+            ? (bool)FPSPOT_DISCORD_ENABLED : false,
+        'discord_webhook_url' => defined('FPSPOT_DISCORD_WEBHOOK_URL')
+            ? fpspot_secret_trim(FPSPOT_DISCORD_WEBHOOK_URL) : '',
+        'discord_events' => defined('FPSPOT_DISCORD_EVENTS')
+            ? (string)FPSPOT_DISCORD_EVENTS : 'new_qsy',
         'connect_timeout' => (int)FPSPOT_CLUSTER_CONNECT_TIMEOUT,
         'read_timeout' => (int)FPSPOT_CLUSTER_READ_TIMEOUT,
         'source' => 'config',
@@ -375,8 +385,16 @@ function fpspot_cluster_settings(PDO $pdo) {
 function fpspot_cluster_normalise_settings($cfg) {
     $d = fpspot_cluster_config_defaults();
     $cfg = array_merge($d, is_array($cfg) ? $cfg : array());
-    foreach (array('enabled','test_mode','tls_verify') as $k)
+    foreach (array('enabled','test_mode','tls_verify',
+                   'discord_enabled') as $k)
         $cfg[$k] = !empty($cfg[$k]) && $cfg[$k] !== '0';
+    $cfg['discord_webhook_url'] =
+        fpspot_secret_trim(isset($cfg['discord_webhook_url'])
+            ? $cfg['discord_webhook_url'] : '');
+    if (!fpspot_discord_valid_webhook_url($cfg['discord_webhook_url']))
+        $cfg['discord_webhook_url'] = '';
+    $cfg['discord_events'] = fpspot_discord_clean_events(
+        isset($cfg['discord_events']) ? $cfg['discord_events'] : '');
     $cfg['transport'] = isset($cfg['transport'])
         && in_array($cfg['transport'], array('dxsummit','spothole'), true)
         ? $cfg['transport'] : 'telnet';
@@ -531,6 +549,28 @@ function fpspot_cluster_validate_settings($in, $current) {
             else $clean[$k] = $secret;
         } // blank/whitespace = keep current
     }
+    // Discord fields. Missing keys (older callers/tests) keep
+    // current values; webhook URL write-only like the secrets
+    // above: blank keeps, clear checkbox wipes, never echoed
+    // (not even in an error message).
+    if (array_key_exists('discord_enabled', $in))
+        $clean['discord_enabled'] = !empty($in['discord_enabled'])
+            && $in['discord_enabled'] !== '0';
+    if (isset($in['discord_events'])) {
+        if (!in_array((string)$in['discord_events'],
+                array('new','new_qsy','new_qsy_qrt'), true))
+            $errors[] = 'Discord events must be new, new+QSY, or new+QSY+QRT.';
+        else $clean['discord_events'] = (string)$in['discord_events'];
+    }
+    if (!empty($in['clear_discord_webhook_url'])) {
+        $clean['discord_webhook_url'] = '';
+    } elseif (isset($in['discord_webhook_url'])
+        && fpspot_secret_trim($in['discord_webhook_url']) !== '') {
+        $url = fpspot_secret_trim($in['discord_webhook_url']);
+        if (!fpspot_discord_valid_webhook_url($url))
+            $errors[] = 'Discord webhook URL must look like https://discord.com/api/webhooks/<id>/<token> (channel Settings > Integrations > Webhooks).';
+        else $clean['discord_webhook_url'] = $url;
+    } // blank = keep current
     return array($clean, $errors);
 }
 // Save admin settings (admin check inside, like hunt chat
@@ -1252,6 +1292,162 @@ function fpspot_cluster_test_connection($cfg, $actorCall, $http = null) {
     return array($status === 'ok' ? 'test_ok' : $status,
         $detail, $greeting);
 }
+
+// --- Discord webhook relay -----------------------------------
+// Posts Sty self-spots (new/QSY/QRT per discord_events) and
+// hunt Spot 'em to a Discord channel webhook. Independent of
+// the cluster relay: works while cluster relay is off/test.
+// The webhook URL is a secret (anyone holding it can post to
+// the channel): write-only in admin, never displayed, and
+// redacted from every log line / error. allowed_mentions
+// parse=[] so a comment can never ping @everyone/@here/roles.
+function fpspot_discord_valid_webhook_url($url) {
+    $url = trim((string)$url);
+    if ($url === '') return false;
+    $p = parse_url($url);
+    if (!$p || !isset($p['scheme'], $p['host'], $p['path']))
+        return false;
+    if (strtolower($p['scheme']) !== 'https') return false;
+    if (!in_array(strtolower($p['host']), array('discord.com',
+            'discordapp.com','canary.discord.com',
+            'ptb.discord.com'), true)) return false;
+    if (isset($p['user']) || isset($p['pass'])
+        || isset($p['port']) || isset($p['query'])
+        || isset($p['fragment'])) return false;
+    return (bool)preg_match(
+        '#^/api/webhooks/[0-9]+/[A-Za-z0-9._-]+/?$#', $p['path']);
+}
+function fpspot_discord_clean_events($v) {
+    return in_array((string)$v,
+        array('new','new_qsy','new_qsy_qrt'), true)
+        ? (string)$v : 'new_qsy';
+}
+function fpspot_discord_event_allowed($events, $event) {
+    $events = fpspot_discord_clean_events($events);
+    if ($event === 'new') return true;
+    if ($event === 'qsy') return $events !== 'new';
+    if ($event === 'qrt') return $events === 'new_qsy_qrt';
+    return false;
+}
+// Strip the webhook URL (and its token) out of any text bound
+// for a log or message.
+function fpspot_discord_redact($text, $url) {
+    $text = (string)$text;
+    $url = trim((string)$url);
+    if ($url !== '') $text = str_replace($url, '[webhook]', $text);
+    $text = preg_replace('#https://[a-z.]*discord(app)?\.com/api/webhooks/\S+#i',
+        '[webhook]', $text);
+    return $text;
+}
+function fpspot_discord_message($spot, $event = 'new') {
+    $call = fpspot_normalise_callsign($spot['callsign']);
+    $who = $call;
+    $bits = array();
+    if (!empty($spot['fpn']) && (int)$spot['fpn'] !== 0)
+        $bits[] = 'FP ' . fpspot_fpn($spot['fpn']);
+    if (!empty($spot['state']))
+        $bits[] = strtoupper(trim((string)$spot['state']));
+    if ($bits) $who .= ' (' . implode(', ', $bits) . ')';
+    $freq = rtrim(rtrim(number_format(
+        (float)$spot['freq_khz'], 1, '.', ''), '0'), '.');
+    $line = "\xF0\x9F\x90\xB7 " . $who; // pig emoji
+    if ($event === 'qrt') {
+        $line .= ' QRT - off the list (was ' . $freq . ' kHz '
+            . strtoupper(trim((string)$spot['mode'])) . ')';
+    } else {
+        if ($event === 'qsy') $line .= ' QSY';
+        $line .= ' on ' . $freq . ' kHz '
+            . strtoupper(trim((string)$spot['mode']));
+        if (isset($spot['power_w']) && $spot['power_w'] !== null
+            && $spot['power_w'] !== '') {
+            $line .= ', ' . rtrim(rtrim(number_format(
+                (float)$spot['power_w'], 1, '.', ''), '0'), '.') . 'W';
+        }
+        $comment = fpspot_sanitise_comment(
+            isset($spot['comment']) ? $spot['comment'] : '', 80);
+        // Escape Discord markdown in member text.
+        $comment = str_replace(array('\\','*','_','~','|'),
+            array('\\\\','\\*','\\_','\\~','\\|'), $comment);
+        if ($comment !== '') $line .= ' - ' . $comment;
+    }
+    return $line . ' - https://fpqrp.org/spot/';
+}
+function fpspot_discord_payload($spot, $event = 'new') {
+    return array(
+        'username' => 'W8PIG Spots',
+        'content' => fpspot_discord_message($spot, $event),
+        'allowed_mentions' => array('parse' => array()),
+    );
+}
+// Log to spot_relay_log WITHOUT touching spots.relay_status
+// (that column belongs to the cluster relay result).
+function fpspot_discord_log(PDO $pdo, $spot, $status, $detail,
+        $command, $now) {
+    try {
+        $pdo->prepare("INSERT INTO spot_relay_log
+            (spot_id, callsign, status, detail, command, created_at)
+            VALUES (:s,:c,:st,:d,:cmd,:now)")
+            ->execute(array(
+                ':s' => isset($spot['id']) ? (int)$spot['id'] : null,
+                ':c' => $spot['callsign'], ':st' => $status,
+                ':d' => substr((string)$detail, 0, 1200),
+                ':cmd' => substr((string)$command, 0, 200),
+                ':now' => $now));
+    } catch (Exception $e) { /* never block the spot */ }
+}
+// Post one spot event to Discord. Returns [status, message]:
+// disabled / skipped (event not selected) / deduped /
+// discord_sent / discord_failed. $http injectable for tests:
+// callable($method,$url,$body,$headers,$timeout) ->
+// [code, body, error]. $cfg override for tests.
+function fpspot_discord_post(PDO $pdo, $spot, $event = 'new',
+        $now = null, $http = null, $cfg = null) {
+    $now = $now === null ? time() : (int)$now;
+    if ($cfg === null) $cfg = fpspot_cluster_settings($pdo);
+    $url = isset($cfg['discord_webhook_url'])
+        ? fpspot_secret_trim($cfg['discord_webhook_url']) : '';
+    if (empty($cfg['discord_enabled'])
+        || !fpspot_discord_valid_webhook_url($url))
+        return array('disabled', '');
+    if (!fpspot_discord_event_allowed(
+            isset($cfg['discord_events']) ? $cfg['discord_events'] : '',
+            $event))
+        return array('skipped', '');
+    $payload = fpspot_discord_payload($spot, $event);
+    $command = 'DISCORD ' . strtoupper($event) . ' '
+        . fpspot_normalise_callsign($spot['callsign']) . ' '
+        . number_format((float)$spot['freq_khz'], 1, '.', '');
+    // Dedupe: identical message already sent within 60s.
+    try {
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM spot_relay_log
+            WHERE status='discord_sent' AND command=:cmd
+            AND detail=:d AND created_at > :since");
+        $stmt->execute(array(':cmd' => $command,
+            ':d' => 'Discord: ' . $payload['content'],
+            ':since' => $now - 60));
+        if ((int)$stmt->fetchColumn() > 0)
+            return array('deduped', '');
+    } catch (Exception $e) { /* log table optional */ }
+    if ($http === null) $http = 'fpspot_https_http';
+    $body = json_encode($payload);
+    list($code, $resp, $err) = call_user_func($http, 'POST', $url,
+        $body, array('Content-Type: application/json',
+            'User-Agent: FlyingPigsSpot/1.0 (https://fpqrp.org/spot/)'),
+        5);
+    if ($code === 200 || $code === 204) {
+        fpspot_discord_log($pdo, $spot, 'discord_sent',
+            'Discord: ' . $payload['content'], $command, $now);
+        return array('discord_sent', 'Posted to Discord.');
+    }
+    $why = $err !== '' ? $err
+        : ('HTTP ' . (int)$code . ' '
+            . fpspot_sanitise_comment((string)$resp, 160));
+    fpspot_discord_log($pdo, $spot, 'discord_failed',
+        'Discord post failed: '
+        . fpspot_discord_redact($why, $url), $command, $now);
+    return array('discord_failed', '');
+}
+
 // Relay one spot. Returns [status, memberFacingMessage] where
 // status is one of: disabled, rate_limited, test_ok, sent,
 // rejected, failed. test_ok/sent require a verified cluster

@@ -142,6 +142,11 @@ fpspot_def('FPSPOT_CLUSTER_RATE_EXEMPT', 'AC9HP');
 fpspot_def('FPSPOT_CLUSTER_TLS_VERIFY', false);
 // Socket timeouts (seconds) - keep short, the page must not hang.
 fpspot_def('FPSPOT_CLUSTER_CONNECT_TIMEOUT', 5);
+// Discord webhook relay defaults (admin DB overrides; webhook
+// URL secret belongs in config.local.php only, never shipped).
+fpspot_def('FPSPOT_DISCORD_ENABLED', false);
+fpspot_def('FPSPOT_DISCORD_WEBHOOK_URL', '');
+fpspot_def('FPSPOT_DISCORD_EVENTS', 'new_qsy'); // new|new_qsy|new_qsy_qrt
 fpspot_def('FPSPOT_CLUSTER_READ_TIMEOUT', 3);
 
 // --- Inbound spots ("Piggies in the Wild") -------------------
